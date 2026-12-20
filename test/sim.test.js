@@ -36,19 +36,23 @@ for (let s = 1; s <= 10; s++) {
   console.log('seed', s, 'bot survived', r.t.toFixed(1) + 's', 'dist', S.distanceM(r.b) + 'm', 'flips', r.b.flips, r.b.crashed || 'ok', 'collapse at', Math.round(cx / 10) + 'm');
   tot += r.t;
 }
-// Flips are landable: lean back for ~280 degrees of rotation, then level out with the bot
-let flipsLanded = 0;
-for (let s = 1; s <= 20; s++) {
-  r = run(s, 40, (b, tr) => {
-    const o = bot(b, tr);
-    // only go for it off a big launch (mega ramps): lean back ~280 degrees, then level out
-    if (b.air > 0 && b.air < 0.02) { const [R, F] = b.pts; b._go = ((R.y - R.py) + (F.y - F.py)) / 2 * 120 < -330; }
-    if (b._go && b.air > 0.05 && b.rot > -4.9) o.lean = -1;
-    return o;
-  });
-  flipsLanded += r.b.flips;
+// Flips are landable: ride at each big ramp, lean back through ~300 degrees, then level out
+let flipsLanded = 0, flipTries = 0;
+for (let s = 1; s <= 6; s++) {
+  const tr = S.buildTrack(s); const ys = tr.ys;
+  for (let i = 40; i < ys.length - 1; i++) {
+    if (Number.isNaN(ys[i]) || !Number.isNaN(ys[i + 1]) || !(ys[i - 30] - ys[i] > 125)) continue;
+    const lipX = i * S.STEP; const b = S.createBike(tr, lipX - 900);
+    for (let t = 0; t < 5 && !b.crashed; t += dt) {
+      const o = bot(b, tr); o.throttle = b.speed < 650 ? 1 : 0;
+      if (S.bikeX(b) > lipX - 60 && b.air > 0.05 && b.rot > -5.2) o.lean = -1;
+      const a0 = b.air; S.stepBike(b, tr, o, dt);
+      if (a0 > 0.3 && b.air === 0) break;
+    }
+    flipTries++; flipsLanded += b.flips;
+  }
 }
-console.log('flips landed by scripted rider over 20 tracks:', flipsLanded);
+console.log('flips landed off big ramps:', flipsLanded, '/', flipTries);
 assert(flipsLanded > 0, 'no flip could be landed');
 console.log('avg bot survival', (tot / 10).toFixed(1));
 console.log('sim tests passed');

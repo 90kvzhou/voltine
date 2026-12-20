@@ -11,14 +11,18 @@
   const SPAWN_X = 260;
   const PX_PER_M = 10;
 
-  const WHEEL_R = 14;
-  const WHEELBASE = 54;
+  const WHEEL_R = 17;
+  const HEAD_R = 8;  // matches the drawn helmet
+  const WHEELBASE = 60;
   const HEAD_UP = 46;
-  const GRAVITY = 1300;
+  const GRAVITY = 1050; // a little floaty: longer air, softer landings
   const ACCEL = 3000;
   const VMAX = 820;
-  const LEAN_AIR = 1700;     // lean strength in the air (lower = gentler)
-  const LEAN_GROUND = 1100;  // lean strength with a wheel on the ground
+  const LEAN_AIR = 1890;     // lean strength in the air (lower = gentler); scaled with wheelbase so spin feel is unchanged
+  const LEAN_GROUND = 1220;  // lean strength with both wheels on the ground
+  const LEAN_PIVOT = 1700;   // lean strength with one wheel down (lets you save a snagged wheel)
+  const SUSPENSION = 0.025;   // rider-to-wheel stiffness per solver pass (lower = bouncier, softer)
+  const BOUNCE = 0.45;        // share of landing impact bounced back up
   const LANDING_KEEP = 1.0;  // on touchdown, forward speed is capped to horizontal speed before it
   const OVERSPEED_DRAG = 2.5; // how hard speed above VMAX bleeds off on the ground
   const SPIN_MAX = 8;        // top spin speed in the air (rad/s, ~460 deg/s)
@@ -95,10 +99,10 @@
     // Big launch with a long landing: the place to throw flips.
     function megaRamp(d) {
       flat(r(200, 320));
-      ramp(r(230, 290), r(110, 135));
-      pit(r(140, 220 + 120 * d));
-      y += r(60, 120);
-      landing(r(480, 620), r(200, 280));
+      ramp(r(270, 330), r(135, 160));
+      pit(r(160, 240 + 120 * d));
+      y += r(80, 140);
+      landing(r(520, 680), r(220, 300));
       flat(160);
     }
     function dropoff() {
@@ -304,71 +308,86 @@
     };
   }
 
-  function satisfy(a, b, rest) {
+  function satisfy(a, b, rest, stiff) {
     const dx = b.x - a.x, dy = b.y - a.y; const d = Math.hypot(dx, dy) || 1e-6;
-    const k = (d - rest) / d * 0.5;
+    const k = (d - rest) / d * 0.5 * stiff;
     a.x += dx * k; a.y += dy * k; b.x -= dx * k; b.y -= dy * k;
   }
 
-  // Push a circle out of the ground and any platform it landed on. Returns the
-  // contact normal or null.
-  function collidePoint(p, r, track) {
-    let hit = null;
-    const g = track.groundY(p.x);
-    if (!Number.isNaN(g)) {
-      const s = track.slopeAt(p.x); const inv = 1 / Math.hypot(s, 1);
-      const nx = s * inv, ny = -inv;               // outward (up) normal
-      const h = (g - p.y) * inv;                    // height above ground along normal
-      if (h < r) { const pen = r - h; p.x += nx * pen; p.y += ny * pen; hit = { nx, ny }; }
-    } else {
-      // In a pit: collide with lip corners.
-      const i = Math.floor(p.x / STEP);
-      for (const dir of [-1, 1]) {
-        let j = i; let steps = 0;
-        while (steps < 4 && Number.isNaN(track.sample(j))) { j += dir; steps++; }
-        const yj = track.sample(j);
-        if (Number.isNaN(yj)) continue;
-        const dx = p.x - j * STEP, dy = p.y - yj; const d = Math.hypot(dx, dy);
-        if (d < r && d > 1e-6) {
-          const nx = dx / d, ny = dy / d; const pen = r - d;
-          p.x += nx * pen; p.y += ny * pen; hit = { nx, ny };
-        }
-      }
-    }
-    // One-way platforms: only solid if the point was on or above them last step.
-    for (const pl of track.platsAt(p.x)) {
-      const gy = track.platY(pl, p.x);
-      if (Number.isNaN(gy)) continue;
-      const s = track.platSlope(pl, p.x); const inv = 1 / Math.hypot(s, 1);
-      const h = (gy - p.y) * inv;
-      if (h >= r) continue;
-      let gp = track.platY(pl, p.px); if (Number.isNaN(gp)) gp = gy;
-      if ((gp - p.py) * inv < r - 4) continue;
-      const nx = s * inv, ny = -inv; const pen = r - h;
-      p.x += nx * pen; p.y += ny * pen; hit = { nx, ny };
-    }
-    return hit;
+  // ---------- Collision ----------
+  // Wheels and body points are circles tested against the actual line segments
+  // of the ground and platforms (not just the height under their centre), so a
+  // wheel rolls over a lip or corner instead of snagging on it.
+
+  // Closest approach of circle (px, py, r) to segment a-b. Returns null if clear,
+  // else { nx, ny, pen, side } where side is the centre's signed height above the
+  // segment's line.
+  function segHit(px, py, r, ax, ay, bx, by) {
+    const ex = bx - ax, ey = by - ay; const L2 = ex * ex + ey * ey; if (L2 < 1e-9) return null;
+    const len = Math.sqrt(L2);
+    const unx = ey / len, uny = -ex / len;                 // "up" normal of the segment
+    const side = (px - ax) * unx + (py - ay) * uny;
+    let t = ((px - ax) * ex + (py - ay) * ey) / L2;
+    if (t > 0 && t < 1 && side < 0) return { nx: unx, ny: uny, pen: r - side, side }; // sunk below the surface
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const dx = px - (ax + ex * t), dy = py - (ay + ey * t); const d = Math.hypot(dx, dy);
+    if (d >= r) return null;
+    if (d < 1e-6) return { nx: unx, ny: uny, pen: r, side };
+    return { nx: dx / d, ny: dy / d, pen: r - d, side };
   }
 
-  // Distance from a point down to the surface it would touch (ground, or a
-  // platform it is above). Infinity over a pit with nothing below.
-  // ref: point used to decide if we're riding on top of a platform (defaults to p).
-  // For the rider's body we pass the wheels' midpoint, so riding underneath a deck
-  // never counts as hitting it.
-  function heightAbove(p, track, ref) {
-    ref = ref || p;
-    const refOff = ref === p ? 0 : WHEEL_R - 6;
-    let best = Infinity;
-    const g = track.groundY(p.x);
-    if (!Number.isNaN(g)) best = (g - p.y) / Math.hypot(track.slopeAt(p.x), 1);
-    for (const pl of track.platsAt(p.x)) {
-      const gy = track.platY(pl, p.x);
-      if (Number.isNaN(gy)) continue;
-      const inv = 1 / Math.hypot(track.platSlope(pl, p.x), 1);
-      let gp = track.platY(pl, ref.px); if (Number.isNaN(gp)) gp = track.platY(pl, ref.x);
-      if (Number.isNaN(gp) || (gp - ref.py) * inv < refOff - 2) continue; // underneath: passes through
-      best = Math.min(best, (gy - p.y) * inv);
+  // Visit ground segments near x (skips pits) and platform segments.
+  function forEachSeg(track, x, reach, fn) {
+    const i0 = Math.floor((x - reach) / STEP) - 1, i1 = Math.floor((x + reach) / STEP) + 1;
+    for (let i = i0; i <= i1; i++) {
+      const a = track.sample(i), b = track.sample(i + 1);
+      if (Number.isNaN(a) || Number.isNaN(b)) continue;
+      fn(i * STEP, a, (i + 1) * STEP, b, null);
     }
+    for (const pl of track.platsAt(x)) {
+      if (x + reach < pl.x0 || x - reach > pl.x1) continue;
+      const j0 = Math.max(0, Math.floor((x - reach - pl.x0) / STEP) - 1);
+      const j1 = Math.min(pl.ys.length - 2, Math.floor((x + reach - pl.x0) / STEP) + 1);
+      for (let j = j0; j <= j1; j++) fn(pl.x0 + j * STEP, pl.ys[j], pl.x0 + (j + 1) * STEP, pl.ys[j + 1], pl);
+    }
+  }
+
+  // Is the point considered above this platform segment (so it's solid for it)?
+  // Uses where the reference point was last step.
+  function onTopOf(ref, refOff, ax, ay, bx, by) {
+    const ex = bx - ax, ey = by - ay; const len = Math.hypot(ex, ey) || 1;
+    return (ref.px - ax) * (ey / len) + (ref.py - ay) * (-ex / len) >= refOff;
+  }
+
+  // Push a circle out of the ground and any platform it is on. Returns the
+  // contact normal of the deepest hit, or null.
+  function collidePoint(p, r, track) {
+    let best = null, bestPen = 0;
+    forEachSeg(track, p.x, r, (ax, ay, bx, by, pl) => {
+      if (pl && !onTopOf(p, r - 4, ax, ay, bx, by)) return; // one-way: came from below
+      const h = segHit(p.x, p.y, r, ax, ay, bx, by);
+      if (!h) return;
+      p.x += h.nx * h.pen; p.y += h.ny * h.pen;
+      if (h.pen > bestPen || !best) { best = { nx: h.nx, ny: h.ny }; bestPen = h.pen; }
+    });
+    return best;
+  }
+
+  // Clearance between a point and the nearest surface (negative = inside it).
+  // ref decides whether a platform counts (we must be riding on top of it);
+  // for the rider's body we pass the wheels' midpoint, so riding underneath a
+  // deck never counts as hitting it.
+  function clearance(p, track, ref, reach) {
+    ref = ref || p;
+    const refOff = ref === p ? -2 : WHEEL_R - 6;
+    let best = Infinity;
+    forEachSeg(track, p.x, reach, (ax, ay, bx, by, pl) => {
+      if (pl && !onTopOf(ref, refOff, ax, ay, bx, by)) return;
+      const h = segHit(p.x, p.y, reach, ax, ay, bx, by);
+      if (!h) return;
+      const c = reach - h.pen;
+      if (c < best) best = c;
+    });
     return best;
   }
 
@@ -395,7 +414,7 @@
     const rvx0 = (F.x - F.px) - (R.x - R.px), rvy0 = (F.y - F.py) - (R.y - R.py);
     const omega = -(rvx0 * ux + rvy0 * uy) / (L * dt);
     if (lean && !(Math.abs(omega) > SPIN_MAX && Math.sign(omega) === Math.sign(lean))) {
-      const k = (grounded ? LEAN_GROUND : LEAN_AIR) * lean; // +1 = forward (front down)
+      const k = (!grounded ? LEAN_AIR : (b.gR && b.gF) ? LEAN_GROUND : LEAN_PIVOT) * lean; // +1 = forward (front down)
       F.ax -= ux * k; F.ay -= uy * k;
       R.ax += ux * k; R.ay += uy * k;
     }
@@ -407,7 +426,7 @@
       F.px += ux * damp * 0.5; F.py += uy * damp * 0.5;
       R.px -= ux * damp * 0.5; R.py -= uy * damp * 0.5;
     }
-    const rearTouch = b.gR || heightAbove(R, track) < WHEEL_R + 3;
+    const rearTouch = b.gR || clearance(R, track, null, WHEEL_R + 4) < WHEEL_R + 3;
     if (rearTouch && thr) {
       let a = 0;
       if (thr > 0) { if (along < VMAX) a = ACCEL * thr * (1 - 0.8 * Math.max(0, along) / VMAX); }
@@ -426,7 +445,7 @@
 
     let cR = null, cF = null, cH = null;
     for (let it = 0; it < 6; it++) {
-      satisfy(R, F, b.rest[0]); satisfy(R, H, b.rest[1]); satisfy(F, H, b.rest[2]);
+      satisfy(R, F, b.rest[0], 1); satisfy(R, H, b.rest[1], SUSPENSION); satisfy(F, H, b.rest[2], SUSPENSION);
       cR = collidePoint(R, WHEEL_R, track) || cR;
       cF = collidePoint(F, WHEEL_R, track) || cF;
       if (b.crashed) cH = collidePoint(H, 9, track) || cH;
@@ -446,7 +465,9 @@
         const cap = Math.max(Math.abs(comVx) * LANDING_KEEP, Math.abs(v0.x));
         if (Math.abs(vt) > cap) vt = Math.sign(vt) * cap;
       }
-      p.px = p.x - tx * vt; p.py = p.y - ty * vt;
+      let vb = 0;
+      if (!wasTouching[idx] && vn < -2.5 && idx < 2) vb = -vn * BOUNCE; // bounce on a real impact
+      p.px = p.x - tx * vt - c.nx * vb; p.py = p.y - ty * vt - c.ny * vb;
     });
     b.gR = !!cR; b.gF = !!cF;
     // Air resistance beyond top speed so long downhills don't run away
@@ -466,7 +487,7 @@
       const mx = (R.x + F.x) / 2, my = (R.y + F.y) / 2;
       const T = { x: (H.x + mx) / 2, y: (H.y + my) / 2, px: (H.px + (R.px + F.px) / 2) / 2, py: (H.py + (R.py + F.py) / 2) / 2 };
       const W = { x: mx, y: my, px: (R.px + F.px) / 2, py: (R.py + F.py) / 2 };
-      if (heightAbove(H, track, W) < 9 || heightAbove(T, track, W) < 7) crash(b, 'Wiped out');
+      if (clearance(H, track, W, 20) < HEAD_R || clearance(T, track, W, 20) < 4) crash(b, 'Wiped out');
       for (const p of b.pts) if (p.y > track.fallY(p.x)) { crash(b, 'Fell into a gap'); break; }
     }
 
