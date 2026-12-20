@@ -17,8 +17,9 @@
   const GRAVITY = 1300;
   const ACCEL = 3000;
   const VMAX = 820;
-  const LEAN_AIR = 2700;
-  const LEAN_GROUND = 1500;
+  const LEAN_AIR = 1700;     // lean strength in the air (lower = gentler)
+  const LEAN_GROUND = 1100;  // lean strength with a wheel on the ground
+  const SPIN_MAX = 8;        // top spin speed in the air (rad/s, ~460 deg/s)
 
   const COLLAPSE = { start: -500, delay: 3, v0: 200, a: 8, vmax: 900 };
 
@@ -210,15 +211,16 @@
     // angular velocity of the frame (rad/s, + = clockwise on screen = front dropping)
     const rvx0 = (F.x - F.px) - (R.x - R.px), rvy0 = (F.y - F.py) - (R.y - R.py);
     const omega = -(rvx0 * ux + rvy0 * uy) / (L * dt);
-    if (lean && !(Math.abs(omega) > 13 && Math.sign(omega) === Math.sign(lean))) {
+    if (lean && !(Math.abs(omega) > SPIN_MAX && Math.sign(omega) === Math.sign(lean))) {
       const k = (grounded ? LEAN_GROUND : LEAN_AIR) * lean; // +1 = forward (front down)
       F.ax -= ux * k; F.ay -= uy * k;
       R.ax += ux * k; R.ay += uy * k;
-    } else if (!grounded) {
-      // gentle angular damping in the air when not leaning
+    }
+    if (!grounded) {
+      // angular damping in the air: light while leaning, stronger when you let go
       const rvx = (F.x - F.px) - (R.x - R.px), rvy = (F.y - F.py) - (R.y - R.py);
       const w = rvx * ux + rvy * uy;
-      const damp = w * 0.015;
+      const damp = w * (lean ? 0.01 : 0.035);
       F.px += ux * damp * 0.5; F.py += uy * damp * 0.5;
       R.px -= ux * damp * 0.5; R.py -= uy * damp * 0.5;
     }
