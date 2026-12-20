@@ -426,12 +426,12 @@
     // sun
     const sunX = W * 0.72, sunY = H * 0.5, sr = Math.min(W, H) * 0.17;
     const sg = ctx.createLinearGradient(0, sunY - sr, 0, sunY + sr);
-    sg.addColorStop(0, 'rgba(255,190,0,.55)'); sg.addColorStop(1, 'rgba(255,43,214,.35)');
+    sg.addColorStop(0, 'rgba(255,190,0,.38)'); sg.addColorStop(1, 'rgba(255,43,214,.22)');
     ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(sunX, sunY, sr, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#0d0526';
     for (let k = 0; k < 6; k++) ctx.fillRect(sunX - sr, sunY + k * sr * 0.17, sr * 2, 2 + k * 1.3);
     // far mountains
-    for (const [par, base, amp, col, a] of [[0.08, 0.62, 0.14, '#8a7dff', 0.5], [0.18, 0.7, 0.1, '#ff2bd6', 0.6]]) {
+    for (const [par, base, amp, col, a] of [[0.08, 0.62, 0.14, '#8a7dff', 0.22], [0.18, 0.7, 0.1, '#ff2bd6', 0.26]]) {
       ctx.beginPath();
       for (let x = -10; x <= W + 10; x += 12) {
         const wx = x + camX * par;
@@ -445,7 +445,7 @@
     // perspective grid floor
     ctx.strokeStyle = '#ff2bd6'; ctx.lineWidth = 1;
     const hz = H * 0.78;
-    ctx.globalAlpha = 0.18;
+    ctx.globalAlpha = 0.09;
     ctx.beginPath();
     for (let i = -20; i <= 20; i++) { const off = ((camX * 0.35) % 80 + 80) % 80; const x0 = W / 2 + (i * 80 - off) * 0.25, x1 = W / 2 + (i * 80 - off) * 3; ctx.moveTo(x0, hz); ctx.lineTo(x1, H); }
     for (let j = 0; j < 8; j++) { const y = hz + (H - hz) * Math.pow(j / 8, 1.8); ctx.moveTo(0, y); ctx.lineTo(W, y); }
@@ -522,7 +522,7 @@
     ctx.restore();
   }
 
-  const PLAT_COLOR = { deck: '#a78bff', stone: '#ffb000' };
+  const PLAT_COLOR = { deck: '#3dff9a', stone: '#ffb000' };
   function drawPlatform(pl, viewL, viewR, viewB, cx, t) {
     const step = track.step; const n = pl.ys.length;
     const crumbling = t > S.COLLAPSE.delay - 0.5;
@@ -543,7 +543,12 @@
           const g = track.groundY(x);
           ctx.moveTo(x, pl.ys[i] + 8); ctx.lineTo(x, Number.isNaN(g) ? viewB : g);
         }
-        glowStroke(color, 1.2, 0.35);
+        glowStroke(color, 1.4, 0.5);
+        // solid slab so the deck reads as a separate layer
+        ctx.beginPath();
+        for (let i = iStart; i <= iEnd; i++) { const x = pl.x0 + i * step; i === iStart ? ctx.moveTo(x, pl.ys[i]) : ctx.lineTo(x, pl.ys[i]); }
+        for (let i = iEnd; i >= iStart; i--) ctx.lineTo(pl.x0 + i * step, pl.ys[i] + 8);
+        ctx.closePath(); ctx.fillStyle = 'rgba(61,255,154,.22)'; ctx.fill();
       } else {
         const x0 = pl.x0 + iStart * step, x1 = pl.x0 + iEnd * step;
         const yb = pl.ys[iStart];
@@ -554,7 +559,7 @@
       // riding surface
       ctx.beginPath();
       for (let i = iStart; i <= iEnd; i++) { const x = pl.x0 + i * step; i === iStart ? ctx.moveTo(x, pl.ys[i]) : ctx.lineTo(x, pl.ys[i]); }
-      glowStroke(color, 3, 1);
+      glowStroke(color, 3.5, 1);
     }
     if (crumbling && pl.x0 < cx) {
       const a0 = Math.max(0, Math.floor((Math.max(viewL, cx - 1600) - pl.x0) / step));

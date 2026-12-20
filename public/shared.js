@@ -25,6 +25,7 @@
   const BOUNCE = 0.45;        // share of landing impact bounced back up
   const LANDING_KEEP = 1.0;  // on touchdown, forward speed is capped to horizontal speed before it
   const OVERSPEED_DRAG = 2.5; // how hard speed above VMAX bleeds off on the ground
+  const LAND_SETTLE = 0.08; // seconds on the ground before a jump counts as landed
   const SPIN_MAX = 8;        // top spin speed in the air (rad/s, ~460 deg/s)
 
   const COLLAPSE = { start: -500, delay: 3, v0: 200, a: 8, vmax: 900 };
@@ -491,29 +492,43 @@
       for (const p of b.pts) if (p.y > track.fallY(p.x)) { crash(b, 'Fell into a gap'); break; }
     }
 
-    // Flip tracking
+    // Flip tracking. A flip counts each time the bike passes upside down and you
+    // then land on your wheels, so steep takeoff or landing slopes don't matter.
+    // A quick wheel tap mid-air doesn't end the jump; you have to settle first.
     const ang = Math.atan2(F.y - R.y, F.x - R.x);
     if (!nowGrounded) {
-      b.air += dt;
+      if (b.air === 0) { b.rot = 0; b.ang0 = b.lastAng; }
+      b.air += dt; b.groundT = 0;
       b.rot += normAngle(ang - b.lastAng);
-    } else {
-      if (b.air > 0.25 && !b.crashed) {
-        const nFlips = Math.floor((Math.abs(b.rot) + 0.9) / (2 * Math.PI));
-        let pts = 0; let label = '';
-        if (nFlips > 0) {
-          pts += 500 * nFlips + 300 * nFlips * (nFlips - 1);
-          b.flips += nFlips;
-          label = (b.rot < 0 ? 'BACKFLIP' : 'FRONTFLIP') + (nFlips > 1 ? ' x' + nFlips : '');
-        }
-        if (b.air > 1.1) { const ap = Math.round(b.air * 40); pts += ap; if (!label) label = 'BIG AIR'; }
-        if (pts > 0) { b.trick += pts; b.events.push({ label, pts }); }
-      }
-      b.air = 0; b.rot = 0;
+    } else if (b.air > 0) {
+      b.rot += normAngle(ang - b.lastAng);
+      b.groundT = (b.groundT || 0) + dt;
+      if (b.groundT >= LAND_SETTLE || b.crashed) landed(b);
     }
     b.lastAng = ang;
 
     const cx = (R.x + F.x) / 2;
     if (!b.crashed && cx > b.maxX) b.maxX = cx;
+  }
+
+  function countInversions(a0, rot) {
+    const lo = Math.min(a0, a0 + rot), hi = Math.max(a0, a0 + rot), T = 2 * Math.PI;
+    return Math.floor((hi - Math.PI) / T) - Math.floor((lo - Math.PI) / T);
+  }
+
+  function landed(b) {
+    if (b.air > 0.25 && !b.crashed) {
+      const nFlips = countInversions(b.ang0, b.rot);
+      let pts = 0; let label = '';
+      if (nFlips > 0) {
+        pts += 500 * nFlips + 300 * nFlips * (nFlips - 1);
+        b.flips += nFlips;
+        label = (b.rot < 0 ? 'BACKFLIP' : 'FRONTFLIP') + (nFlips > 1 ? ' x' + nFlips : '');
+      }
+      if (b.air > 1.1) { const ap = Math.round(b.air * 40); pts += ap; if (!label) label = 'BIG AIR'; }
+      if (pts > 0) { b.trick += pts; b.events.push({ label, pts }); }
+    }
+    b.air = 0; b.rot = 0; b.groundT = 0;
   }
 
   function crash(b, reason) { if (!b.crashed) { b.crashed = reason; } }
