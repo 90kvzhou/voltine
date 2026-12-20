@@ -1,0 +1,588 @@
+// Voltline client: lobby, networking, physics loop and neon renderer.
+(function () {
+  'use strict';
+  const S = window.Shared;
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('game');
+  const ctx = canvas.getContext('2d');
+  const DT = 1 / 120;
+  const SEND_MS = 1000 / 15;
+  const INTERP_MS = 120;
+
+  // ---------- state ----------
+  let ws = null, myId = null, room = null;
+  let track = null, bike = null, round = 0;
+  let goLocal = 0;           // performance.now() at which the race clock is 0
+  let raceOn = false;        // a round is running (countdown or racing)
+  let crashedAt = 0, crashSent = false, lastSend = 0;
+  let results = null;
+  const ghosts = new Map();  // id -> { buf: [{at, p}], alive, s, d }
+  const cam = { x: 0, y: 0, zoom: 1, init: false };
+  const sparks = [];
+  const keys = { gas: false, brake: false, back: false, fwd: false };
+  let W = 0, H = 0, DPR = 1;
+
+  // ---------- helpers ----------
+  function raceTime() { return (performance.now() - goLocal) / 1000; }
+  function me() { return room && room.players.find((p) => p.id === myId); }
+  function playerById(id) { return room && room.players.find((p) => p.id === id); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+  function resize() {
+    DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR); canvas.height = Math.floor(H * DPR);
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // ---------- UI ----------
+  const nameIn = $('in-name'), codeIn = $('in-code');
+  nameIn.value = localStorage.getItem('voltline-name') || '';
+  const urlCode = new URLSearchParams(location.search).get('room');
+  if (urlCode) codeIn.value = urlCode.toUpperCase().slice(0, 4);
+  function myName() { const n = nameIn.value.trim() || 'Rider'; localStorage.setItem('voltline-name', n); return n; }
+  function showErr(msg) { $('err').textContent = msg || ''; }
+
+  function showPanel(which) {
+    for (const id of ['s-home', 's-lobby', 's-results']) $(id).classList.toggle('hidden', id !== which);
+    $('menu').classList.toggle('hidden', !which);
+    $('menu').classList.toggle('clear', which === 's-results');
+  }
+
+  $('btn-create').addEventListener('click', () => { showErr(''); connect(() => send({ t: 'create', name: myName() })); });
+  $('btn-join').addEventListener('click', joinClick);
+  codeIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinClick(); });
+  function joinClick() {
+    const code = codeIn.value.trim().toUpperCase();
+    if (code.length !== 4) return showErr('Room codes are 4 letters.');
+    showErr(''); connect(() => send({ t: 'join', code, name: myName() }));
+  }
+  $('btn-start').addEventListener('click', () => send({ t: 'start' }));
+  $('btn-again').addEventListener('click', () => send({ t: 'start' }));
+  for (const id of ['btn-leave', 'btn-leave2']) $(id).addEventListener('click', () => { send({ t: 'leave' }); resetToHome(); });
+  $('btn-copy').addEventListener('click', () => {
+    const link = location.origin + location.pathname + '?room=' + room.code;
+    const done = () => { $('btn-copy').textContent = 'Link copied'; setTimeout(() => ($('btn-copy').textContent = 'Copy invite link'), 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(link).then(done, () => prompt('Invite link', link)); else prompt('Invite link', link);
+  });
+
+  function resetToHome() {
+    room = null; raceOn = false; bike = null; track = null; results = null; ghosts.clear();
+    $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden');
+    history.replaceState(null, '', location.pathname);
+    showPanel('s-home');
+  }
+
+  function renderLobby() {
+    if (!room) return;
+    $('room-code').textContent = room.code;
+    const ul = $('lobby-players'); ul.innerHTML = '';
+    for (const p of room.players) {
+      const li = document.createElement('li');
+      const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = p.color; dot.style.boxShadow = '0 0 8px ' + p.color;
+      const nm = document.createElement('span'); nm.textContent = p.name + (p.id === myId ? ' (you)' : '');
+      const tag = document.createElement('span'); tag.className = 'tag';
+      tag.textContent = (p.id === room.host ? 'HOST' : '') + (p.wins ? (p.id === room.host ? ' · ' : '') + p.wins + ' WIN' + (p.wins > 1 ? 'S' : '') : '');
+      li.append(dot, nm, tag); ul.appendChild(li);
+    }
+    const host = room.host === myId;
+    $('btn-start').classList.toggle('hidden', !host);
+    $('lobby-wait').classList.toggle('hidden', host);
+    $('btn-again').classList.toggle('hidden', !host);
+    $('res-wait').classList.toggle('hidden', host);
+  }
+
+  function renderResults() {
+    if (!results) return;
+    const r1 = results.ranking[0];
+    $('res-title').textContent = results.solo ? 'RUN OVER' : (r1 ? (r1.id === myId ? 'YOU WIN!' : r1.name.toUpperCase() + ' WINS') : 'RESULTS');
+    const tb = $('res-table').querySelector('tbody'); tb.innerHTML = '';
+    for (const r of results.ranking) {
+      const tr = document.createElement('tr'); if (r.id === myId) tr.className = 'me';
+      const cells = [r.place, r.name, r.dist + ' m', r.flips, r.score, r.wins];
+      cells.forEach((v, i) => {
+        const td = document.createElement('td'); td.textContent = v; if (i >= 2) td.className = 'num';
+        if (i === 1) { td.style.color = r.color; td.title = r.reason || ''; }
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    }
+    renderLobby();
+  }
+
+  function popup(label, pts) {
+    const d = document.createElement('div'); d.className = 'popup';
+    d.textContent = label;
+    const sm = document.createElement('small'); sm.textContent = '+' + pts; d.appendChild(sm);
+    $('popups').appendChild(d); setTimeout(() => d.remove(), 1300);
+  }
+  function banner(title, sub) {
+    const b = $('banner'); b.textContent = title;
+    if (sub) { const s = document.createElement('small'); s.textContent = sub; b.appendChild(s); }
+    b.classList.remove('hidden');
+  }
+
+  // ---------- network ----------
+  let pendingOpen = null;
+  function connect(onOpen) {
+    if (ws && ws.readyState === 1) return onOpen();
+    pendingOpen = onOpen;
+    if (ws && ws.readyState === 0) return;
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+    ws.onopen = () => { const f = pendingOpen; pendingOpen = null; if (f) f(); };
+    ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } onMsg(m); };
+    ws.onclose = () => { ws = null; if (room) { resetToHome(); showErr('Disconnected from the server. Join again with your room code.'); } };
+    ws.onerror = () => showErr('Could not reach the server.');
+  }
+
+  function onMsg(m) {
+    switch (m.t) {
+      case 'welcome':
+        myId = m.id;
+        history.replaceState(null, '', location.pathname + '?room=' + m.code);
+        break;
+      case 'room': {
+        const prevPhase = room && room.phase;
+        room = m;
+        if (m.phase === 'lobby') showPanel('s-lobby');
+        if (m.phase === 'results' && prevPhase !== 'results' && !results) showPanel('s-results');
+        renderLobby();
+        break;
+      }
+      case 'start': startRound(m.seed, m.round, m.inMs, true); break;
+      case 'spectate': startRound(m.seed, m.round, -m.time * 1000, false); break;
+      case 'snap': {
+        if (!raceOn) break;
+        const drift = m.time - raceTime();
+        if (Math.abs(drift) > 0.25) goLocal -= drift * 1000; else goLocal -= drift * 100;
+        const at = performance.now();
+        for (const g of m.players) {
+          if (g.id === myId) continue;
+          let gh = ghosts.get(g.id);
+          if (!gh) { gh = { buf: [] }; ghosts.set(g.id, gh); }
+          gh.buf.push({ at, p: g.p }); if (gh.buf.length > 12) gh.buf.shift();
+          gh.alive = g.a; gh.s = g.s; gh.d = g.d;
+        }
+        break;
+      }
+      case 'out': {
+        const p = playerById(m.id); if (p) p.alive = false;
+        const gh = ghosts.get(m.id); if (gh) gh.alive = false;
+        if (m.id === myId && bike && !bike.crashed) { S.crash(bike, m.reason); onMyCrash(true); }
+        break;
+      }
+      case 'results':
+        results = m;
+        raceOn = raceOn && !!bike; // keep animating your crash for a moment
+        setTimeout(() => {
+          if (!results) return;
+          $('banner').classList.add('hidden'); $('hud').classList.add('hidden');
+          showPanel('s-results'); renderResults();
+        }, 1600);
+        break;
+      case 'left': ghosts.delete(m.id); break;
+      case 'left-room': resetToHome(); break;
+      case 'error': showErr(m.msg); if (!room) showPanel('s-home'); break;
+    }
+  }
+
+  function startRound(seed, r, inMs, racing) {
+    round = r;
+    track = S.buildTrack(seed);
+    bike = racing ? S.createBike(track) : null;
+    goLocal = performance.now() + inMs;
+    raceOn = true; crashSent = false; crashedAt = 0; results = null;
+    ghosts.clear(); sparks.length = 0; cam.init = false;
+    $('popups').innerHTML = '';
+    $('banner').classList.add('hidden');
+    if (!racing) banner('SPECTATING', 'You will ride from the next round');
+    showPanel(null);
+    $('hud').classList.remove('hidden');
+  }
+
+  function onMyCrash(fromServer) {
+    crashedAt = performance.now();
+    if (!fromServer && !crashSent) {
+      crashSent = true;
+      send({ t: 'crash', reason: bike.crashed, s: S.score(bike), d: S.distanceM(bike), f: bike.flips });
+    }
+    crashSent = true;
+    banner(bike.crashed === 'Swallowed by the collapse' ? 'COLLAPSED' : 'WIPEOUT', bike.crashed + ' · ' + S.distanceM(bike) + ' m · ' + S.score(bike) + ' pts');
+    burst(S.bikeX(bike), bike.pts[2].y, '#ff2bd6', 40);
+  }
+
+  // ---------- input ----------
+  const KEYMAP = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'back', KeyA: 'back', ArrowRight: 'fwd', KeyD: 'fwd' };
+  window.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT') return;
+    const k = KEYMAP[e.code]; if (k) { keys[k] = true; e.preventDefault(); }
+  });
+  window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
+  window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+  if (matchMedia('(pointer: coarse)').matches) {
+    $('touch').classList.remove('hidden');
+    for (const b of $('touch').querySelectorAll('button')) {
+      const k = b.dataset.k;
+      const on = (e) => { e.preventDefault(); keys[k] = true; b.classList.add('on'); };
+      const off = (e) => { e.preventDefault(); keys[k] = false; b.classList.remove('on'); };
+      b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off);
+      b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
+    }
+  }
+  function input() {
+    return { throttle: keys.gas ? 1 : keys.brake ? -1 : 0, lean: (keys.fwd ? 1 : 0) - (keys.back ? 1 : 0) };
+  }
+
+  // ---------- simulation ----------
+  let acc = 0, last = performance.now();
+  function update(now) {
+    let frame = Math.min(0.1, (now - last) / 1000); last = now;
+    if (!raceOn || !track) return;
+    const t = raceTime();
+    const cd = $('countdown');
+    if (t < 0) { cd.classList.remove('hidden'); cd.textContent = String(Math.ceil(-t)); }
+    else if (t < 0.8) { cd.classList.remove('hidden'); cd.textContent = 'GO!'; }
+    else cd.classList.add('hidden');
+
+    if (bike) {
+      acc += frame;
+      const inp = t >= 0 ? input() : { throttle: 0, lean: 0 };
+      while (acc >= DT) {
+        S.stepBike(bike, track, inp, DT);
+        acc -= DT;
+      }
+      if (!bike.crashed && t >= 0 && S.bikeX(bike) < S.collapseX(t)) S.crash(bike, 'Swallowed by the collapse');
+      if (bike.crashed && !crashedAt) onMyCrash(false);
+      while (bike.events.length) { const e = bike.events.shift(); popup(e.label, e.pts); burst(S.bikeX(bike), bike.pts[1].y, '#b6ff00', 24); }
+      if (!bike.crashed && now - lastSend > SEND_MS) {
+        lastSend = now;
+        const [R, F, Hd] = bike.pts;
+        const r1 = (v) => Math.round(v * 10) / 10;
+        send({ t: 'state', p: [r1(R.x), r1(R.y), r1(F.x), r1(F.y), r1(Hd.x), r1(Hd.y), r1(bike.spin % 100)], x: Math.round(S.bikeX(bike)), s: S.score(bike), d: S.distanceM(bike), f: bike.flips });
+      }
+    }
+    // sparks
+    const cx = S.collapseX(Math.max(0, t));
+    if (t > S.COLLAPSE.delay && Math.random() < 0.9) {
+      const gy = track.groundY(cx);
+      if (!Number.isNaN(gy)) sparks.push({ x: cx + Math.random() * 10, y: gy, vx: -60 - Math.random() * 160, vy: -Math.random() * 260, life: 0.6 + Math.random() * 0.6, c: Math.random() < 0.5 ? '#ff2bd6' : '#ff5a5a' });
+    }
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i]; s.life -= frame; s.vy += 600 * frame; s.x += s.vx * frame; s.y += s.vy * frame;
+      if (s.life <= 0) sparks.splice(i, 1);
+    }
+    updateHud(t);
+  }
+  function burst(x, y, c, n) {
+    for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, v = 80 + Math.random() * 320; sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 100, life: 0.5 + Math.random() * 0.7, c }); }
+  }
+
+  // ---------- ghosts ----------
+  function ghostPose(gh, now) {
+    const b = gh.buf; if (!b.length) return null;
+    const rt = now - INTERP_MS;
+    if (rt <= b[0].at || b.length === 1) return b[0].p;
+    for (let i = b.length - 1; i > 0; i--) {
+      if (b[i - 1].at <= rt) {
+        const a = b[i - 1], c = b[i];
+        if (rt >= c.at) return c.p;
+        const k = (rt - a.at) / (c.at - a.at || 1);
+        return a.p.map((v, j) => (j === 6 ? c.p[6] : v + (c.p[j] - v) * k));
+      }
+    }
+    return b[b.length - 1].p;
+  }
+
+  // ---------- HUD ----------
+  let hudT = 0;
+  function updateHud(t) {
+    const now = performance.now(); if (now - hudT < 100) return; hudT = now;
+    const cx = S.collapseX(Math.max(0, t));
+    if (bike) {
+      $('h-dist').textContent = S.distanceM(bike) + ' m';
+      $('h-score').textContent = S.score(bike);
+      $('h-flips').textContent = bike.flips;
+    }
+    const refX = bike && !bike.crashed ? S.bikeX(bike) : leaderX();
+    const gap = Math.max(0, (refX - cx) / S.PX_PER_M);
+    const danger = gap < 30;
+    $('collapse-fill').style.width = Math.max(0, Math.min(100, 100 - gap)) + '%';
+    const txt = $('collapse-text');
+    txt.textContent = t < S.COLLAPSE.delay ? 'COLLAPSE IN ' + Math.max(0, Math.ceil(S.COLLAPSE.delay - t)) + 's' : 'COLLAPSE ' + Math.round(gap) + ' m BEHIND · ' + Math.round(S.collapseSpeed(t) / S.PX_PER_M * 3.6) + ' km/h';
+    txt.classList.toggle('danger', danger && t > S.COLLAPSE.delay);
+    if (!room) return;
+    const racers = room.players.filter((p) => p.racing);
+    const rows = racers.map((p) => {
+      const gh = ghosts.get(p.id);
+      const isMe = p.id === myId;
+      const d = isMe && bike ? S.distanceM(bike) : gh ? gh.d || 0 : 0;
+      const alive = isMe && bike ? !bike.crashed : gh ? gh.alive !== false && p.alive !== false : p.alive;
+      return { p, d, alive, isMe };
+    }).sort((a, b) => (b.alive - a.alive) || b.d - a.d);
+    $('h-alive').textContent = rows.filter((r) => r.alive).length + ' / ' + racers.length + ' ALIVE';
+    const ol = $('h-board'); ol.innerHTML = '';
+    for (const r of rows) {
+      const li = document.createElement('li'); if (!r.alive) li.className = 'out';
+      const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = r.p.color;
+      li.append(sw, document.createTextNode((r.isMe ? 'You' : r.p.name) + '  ' + r.d + ' m'));
+      ol.appendChild(li);
+    }
+  }
+  function leaderX() {
+    let best = -Infinity, bestP = null; const now = performance.now();
+    for (const gh of ghosts.values()) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && p[0] > best) { best = p[0]; bestP = p; } }
+    if (bestP) return (bestP[0] + bestP[2]) / 2;
+    if (bike) return S.bikeX(bike);
+    return 0;
+  }
+
+  // ---------- rendering ----------
+  function glowStroke(color, width, alpha) {
+    ctx.globalAlpha = 0.12 * alpha; ctx.lineWidth = width * 5; ctx.strokeStyle = color; ctx.stroke();
+    ctx.globalAlpha = 0.28 * alpha; ctx.lineWidth = width * 2.4; ctx.stroke();
+    ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  function cameraTarget(now) {
+    if (bike && (!bike.crashed || now - crashedAt < 1800)) {
+      const [R, F] = bike.pts; return { x: (R.x + F.x) / 2 + Math.max(-50, Math.min(220, bike.speed * 0.25)), y: (R.y + F.y) / 2 };
+    }
+    let best = null;
+    for (const gh of ghosts.values()) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && (!best || p[0] > best[0])) best = p; }
+    if (best) return { x: (best[0] + best[2]) / 2 + 120, y: (best[1] + best[3]) / 2 };
+    if (bike) { const [R, F] = bike.pts; return { x: (R.x + F.x) / 2, y: (R.y + F.y) / 2 }; }
+    return { x: S.SPAWN_X, y: 0 };
+  }
+
+  function render(now) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // background
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#07041a'); bg.addColorStop(0.6, '#0d0526'); bg.addColorStop(1, '#1a0630');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+    const t = raceOn ? raceTime() : 0;
+    const zoom = Math.max(0.55, Math.min(1.25, H / 760));
+    const target = track ? cameraTarget(now) : { x: performance.now() * 0.15, y: 0 };
+    if (!cam.init) { cam.x = target.x; cam.y = target.y; cam.init = true; }
+    cam.x += (target.x - cam.x) * 0.12; cam.y += (target.y - cam.y) * 0.08;
+    const ox = W * 0.38 - cam.x * zoom, oy = H * 0.58 - cam.y * zoom;
+
+    drawBackdrop(cam.x, zoom, now);
+
+    if (!track) { drawIdleTrack(now); return; }
+
+    ctx.setTransform(DPR * zoom, 0, 0, DPR * zoom, DPR * ox, DPR * oy);
+    const viewL = -ox / zoom - 60, viewR = (W - ox) / zoom + 60, viewB = (H - oy) / zoom + 40;
+    const cx = S.collapseX(Math.max(0, t));
+    drawTrack(viewL, viewR, viewB, cx, t);
+    drawCollapseFront(cx, (-oy) / zoom, viewB, now);
+
+    // ghosts
+    for (const [id, gh] of ghosts) {
+      const p = ghostPose(gh, now); if (!p) continue;
+      const pl = playerById(id); const color = pl ? pl.color : '#888';
+      drawBike(p, p[6], color, gh.alive === false ? 0.18 : 0.42, 0);
+      if (gh.alive !== false && pl) {
+        ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = color; ctx.globalAlpha = 0.75;
+        ctx.fillText(pl.name, p[4], p[5] - 22); ctx.globalAlpha = 1;
+      }
+    }
+    // me
+    if (bike) {
+      const [R, F, Hd] = bike.pts; const pl = me();
+      drawBike([R.x, R.y, F.x, F.y, Hd.x, Hd.y], bike.spin, pl ? pl.color : '#00f0ff', 1, bike.crashed ? 0 : bike.lean);
+    }
+    // sparks
+    ctx.globalCompositeOperation = 'lighter';
+    for (const s of sparks) { ctx.globalAlpha = Math.max(0, Math.min(1, s.life * 1.6)); ctx.fillStyle = s.c; ctx.fillRect(s.x - 1.5, s.y - 1.5, 3, 3); }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+
+    // danger vignette
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    if (bike && !bike.crashed && t > S.COLLAPSE.delay) {
+      const gap = S.bikeX(bike) - cx;
+      if (gap < 400) {
+        const a = (1 - gap / 400) * (0.45 + 0.15 * Math.sin(now / 90));
+        const g = ctx.createLinearGradient(0, 0, W * 0.45, 0);
+        g.addColorStop(0, 'rgba(255,30,90,' + a.toFixed(3) + ')'); g.addColorStop(1, 'rgba(255,30,90,0)');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, W * 0.45, H);
+      }
+    }
+  }
+
+  function drawBackdrop(camX, zoom, now) {
+    // stars
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 90; i++) {
+      const sx = ((i * 9301 + 49297) % 233280) / 233280, sy = ((i * 4096 + 150889) % 714025) / 714025;
+      const x = ((sx * W * 3 - camX * 0.03) % W + W) % W;
+      ctx.globalAlpha = 0.25 + 0.5 * ((i * 7) % 10) / 10 * (0.7 + 0.3 * Math.sin(now / 700 + i));
+      ctx.fillRect(x, sy * H * 0.6, 1.5, 1.5);
+    }
+    ctx.globalAlpha = 1;
+    // sun
+    const sunX = W * 0.72, sunY = H * 0.5, sr = Math.min(W, H) * 0.17;
+    const sg = ctx.createLinearGradient(0, sunY - sr, 0, sunY + sr);
+    sg.addColorStop(0, 'rgba(255,190,0,.55)'); sg.addColorStop(1, 'rgba(255,43,214,.35)');
+    ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(sunX, sunY, sr, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0d0526';
+    for (let k = 0; k < 6; k++) ctx.fillRect(sunX - sr, sunY + k * sr * 0.17, sr * 2, 2 + k * 1.3);
+    // far mountains
+    for (const [par, base, amp, col, a] of [[0.08, 0.62, 0.14, '#8a7dff', 0.5], [0.18, 0.7, 0.1, '#ff2bd6', 0.6]]) {
+      ctx.beginPath();
+      for (let x = -10; x <= W + 10; x += 12) {
+        const wx = x + camX * par;
+        const y = H * base - H * amp * (0.5 + 0.3 * Math.sin(wx / 230) + 0.2 * Math.sin(wx / 97 + 1.3) + 0.12 * Math.sin(wx / 41));
+        x === -10 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      }
+      ctx.lineTo(W + 10, H); ctx.lineTo(-10, H); ctx.closePath();
+      ctx.fillStyle = 'rgba(8,4,24,.85)'; ctx.fill();
+      glowStroke(col, 1.4, a);
+    }
+    // perspective grid floor
+    ctx.strokeStyle = '#ff2bd6'; ctx.lineWidth = 1;
+    const hz = H * 0.78;
+    ctx.globalAlpha = 0.18;
+    ctx.beginPath();
+    for (let i = -20; i <= 20; i++) { const off = ((camX * 0.35) % 80 + 80) % 80; const x0 = W / 2 + (i * 80 - off) * 0.25, x1 = W / 2 + (i * 80 - off) * 3; ctx.moveTo(x0, hz); ctx.lineTo(x1, H); }
+    for (let j = 0; j < 8; j++) { const y = hz + (H - hz) * Math.pow(j / 8, 1.8); ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  function drawIdleTrack(now) {
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 10) { const y = H * 0.8 + Math.sin((x + now * 0.2) / 140) * 26; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    glowStroke('#00f0ff', 2.5, 0.8);
+  }
+
+  function hash(i) { const s = Math.sin(i * 127.1) * 43758.5453; return s - Math.floor(s); }
+
+  function drawTrack(viewL, viewR, viewB, cx, t) {
+    const step = track.step;
+    const i0 = Math.max(0, Math.floor(Math.max(viewL, cx) / step)), i1 = Math.ceil(viewR / step);
+    // fill under intact track
+    ctx.beginPath(); let open = false, startX = 0;
+    const flush = (endX) => {
+      if (!open) return; ctx.lineTo(endX, viewB); ctx.lineTo(startX, viewB); ctx.closePath(); open = false;
+    };
+    for (let i = i0; i <= i1; i++) {
+      const y = track.sample(i); const x = i * step;
+      if (Number.isNaN(y)) { flush((i - 1) * step); continue; }
+      if (!open) { ctx.moveTo(x, viewB); ctx.lineTo(x, y); open = true; startX = x; } else ctx.lineTo(x, y);
+    }
+    flush(i1 * step);
+    const fg = ctx.createLinearGradient(0, cam.y - 100, 0, cam.y + 500);
+    fg.addColorStop(0, 'rgba(0,240,255,.13)'); fg.addColorStop(1, 'rgba(0,240,255,0)');
+    ctx.fillStyle = fg; ctx.fill();
+
+    // line
+    ctx.beginPath(); let pen = false;
+    for (let i = i0; i <= i1; i++) {
+      const y = track.sample(i);
+      if (Number.isNaN(y)) { pen = false; continue; }
+      pen ? ctx.lineTo(i * step, y) : ctx.moveTo(i * step, y); pen = true;
+    }
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    glowStroke('#00f0ff', 3, 1);
+
+    // distance markers every 100 m
+    ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
+    const mStep = 100 * S.PX_PER_M;
+    for (let mx = Math.ceil(Math.max(viewL, cx) / mStep) * mStep; mx < viewR; mx += mStep) {
+      const gy = track.groundY(mx); if (Number.isNaN(gy)) continue;
+      ctx.fillStyle = 'rgba(182,255,0,.7)'; ctx.fillRect(mx - 1, gy - 40, 2, 30);
+      ctx.fillText(Math.round((mx - S.SPAWN_X) / S.PX_PER_M) + ' m', mx, gy - 48);
+    }
+
+    // crumbling pieces behind the collapse line
+    if (t <= S.COLLAPSE.delay - 0.5) return;
+    const c0 = Math.max(0, Math.floor(Math.max(viewL, cx - 1600) / step));
+    const c1 = Math.min(Math.floor(cx / step), i1);
+    for (let i = c0; i < c1; i++) {
+      const ya = track.sample(i), yb = track.sample(i + 1);
+      if (Number.isNaN(ya) || Number.isNaN(yb)) continue;
+      const x = i * step; const behind = cx - x;
+      const fall = Math.pow(behind / 220, 2) * 90 * (0.6 + hash(i) * 0.8);
+      const rot = (hash(i + 7) - 0.5) * behind / 180;
+      const a = Math.max(0, 1 - behind / 1600);
+      ctx.save(); ctx.translate(x + step / 2, (ya + yb) / 2 + fall); ctx.rotate(rot);
+      ctx.beginPath(); ctx.moveTo(-step / 2, (ya - yb) / 2); ctx.lineTo(step / 2, (yb - ya) / 2);
+      glowStroke(behind < 90 ? '#ff2bd6' : '#ff5a5a', 2.5, a);
+      ctx.restore();
+    }
+  }
+
+  function drawCollapseFront(cx, top, bottom, now) {
+    if (raceTime() <= S.COLLAPSE.delay - 0.5) {
+      // show where it will start
+      ctx.setLineDash([8, 10]); ctx.beginPath(); ctx.moveTo(cx, top); ctx.lineTo(cx, bottom);
+      glowStroke('#ff2bd6', 1.5, 0.5); ctx.setLineDash([]); return;
+    }
+    ctx.beginPath();
+    for (let y = top; y <= bottom; y += 24) {
+      const jx = cx + (Math.sin(y * 0.07 + now * 0.02) + (Math.random() - 0.5)) * 8;
+      y === top ? ctx.moveTo(jx, y) : ctx.lineTo(jx, y);
+    }
+    glowStroke('#ff2bd6', 2, 0.9);
+    const g = ctx.createLinearGradient(cx - 260, 0, cx, 0);
+    g.addColorStop(0, 'rgba(255,43,214,0)'); g.addColorStop(1, 'rgba(255,43,214,.18)');
+    ctx.fillStyle = g; ctx.fillRect(cx - 260, top, 260, bottom - top);
+  }
+
+  function drawBike(p, spin, color, alpha, lean) {
+    const Rx = p[0], Ry = p[1], Fx = p[2], Fy = p[3], Hx = p[4], Hy = p[5];
+    let dx = Fx - Rx, dy = Fy - Ry; const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+    const ux = dy, uy = -dx; // up
+    const Mx = (Rx + Fx) / 2, My = (Ry + Fy) / 2;
+    const P = (a, b) => [Mx + dx * a + ux * b, My + dy * a + uy * b];
+    const seat = P(-8, 22), bar = [Fx - dx * 8 + ux * 32, Fy - dy * 8 + uy * 32], pedal = P(0, 6), fork = [Fx - dx * 4 + ux * 22, Fy - dy * 4 + uy * 22];
+    const r = S.WHEEL_R;
+
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // wheels
+    for (const [wx, wy] of [[Rx, Ry], [Fx, Fy]]) {
+      ctx.beginPath(); ctx.arc(wx, wy, r, 0, Math.PI * 2); glowStroke(color, 2.4, alpha);
+      ctx.beginPath();
+      for (let k = 0; k < 3; k++) { const a = spin + k * Math.PI * 2 / 3; ctx.moveTo(wx, wy); ctx.lineTo(wx + Math.cos(a) * r * 0.85, wy + Math.sin(a) * r * 0.85); }
+      glowStroke(color, 1, alpha * 0.7);
+    }
+    // frame
+    ctx.beginPath();
+    ctx.moveTo(Rx, Ry); ctx.lineTo(seat[0], seat[1]); ctx.lineTo(fork[0], fork[1]); ctx.lineTo(Fx, Fy);
+    ctx.moveTo(Rx, Ry); ctx.lineTo(pedal[0], pedal[1]); ctx.lineTo(fork[0], fork[1]);
+    ctx.moveTo(fork[0], fork[1]); ctx.lineTo(bar[0], bar[1]);
+    glowStroke(color, 2.2, alpha);
+
+    // rider
+    const lx = lean * 7;
+    const hip = [seat[0] + dx * lx * 0.4 + ux * 4, seat[1] + dy * lx * 0.4 + uy * 4];
+    const head = [Hx + dx * lx, Hy + dy * lx];
+    const sh = [hip[0] + (head[0] - hip[0]) * 0.72, hip[1] + (head[1] - hip[1]) * 0.72];
+    const knee = [(hip[0] + pedal[0]) / 2 + dx * 11, (hip[1] + pedal[1]) / 2 + dy * 11];
+    const elbow = [(sh[0] + bar[0]) / 2 - ux * 6, (sh[1] + bar[1]) / 2 - uy * 6];
+    ctx.beginPath();
+    ctx.moveTo(pedal[0], pedal[1]); ctx.lineTo(knee[0], knee[1]); ctx.lineTo(hip[0], hip[1]); ctx.lineTo(sh[0], sh[1]);
+    ctx.lineTo(elbow[0], elbow[1]); ctx.lineTo(bar[0], bar[1]);
+    glowStroke('#ffffff', 2.4, alpha * 0.95);
+    ctx.beginPath(); ctx.arc(head[0], head[1], 8, 0, Math.PI * 2);
+    glowStroke('#ffffff', 2.2, alpha);
+    // visor
+    ctx.beginPath(); ctx.moveTo(head[0] + dx * 2 + ux * 1, head[1] + dy * 2 + uy * 1); ctx.lineTo(head[0] + dx * 8, head[1] + dy * 8);
+    glowStroke(color, 2, alpha);
+  }
+
+  // ---------- main loop ----------
+  function frame(now) {
+    update(now);
+    render(now);
+    requestAnimationFrame(frame);
+  }
+  showPanel('s-home');
+  requestAnimationFrame(frame);
+
+  // test hook
+  window.__voltline = { get bike() { return bike; }, get room() { return room; }, get ghosts() { return ghosts; }, keys };
+})();

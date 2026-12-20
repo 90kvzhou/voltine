@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Voltline: Collapse</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='8' cy='22' r='6' fill='none' stroke='%2300f0ff' stroke-width='3'/%3E%3Ccircle cx='24' cy='22' r='6' fill='none' stroke='%2300f0ff' stroke-width='3'/%3E%3Cpath d='M8 22 L16 12 L24 22' fill='none' stroke='%23ff2bd6' stroke-width='3'/%3E%3C/svg%3E">
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud" class="hidden">
+  <div class="hud-left">
+    <div class="stat"><span class="label">DIST</span><span id="h-dist">0 m</span></div>
+    <div class="stat"><span class="label">SCORE</span><span id="h-score">0</span></div>
+    <div class="stat"><span class="label">FLIPS</span><span id="h-flips">0</span></div>
+  </div>
+  <div class="hud-center">
+    <div id="collapse-meter"><div id="collapse-fill"></div></div>
+    <div id="collapse-text">COLLAPSE</div>
+  </div>
+  <div class="hud-right">
+    <div id="h-alive"></div>
+    <ol id="h-board"></ol>
+  </div>
+</div>
+<div id="popups"></div>
+<div id="banner" class="hidden"></div>
+<div id="countdown" class="hidden"></div>
+
+<div id="menu">
+  <section id="s-home" class="panel">
+    <h1 class="logo">VOLT<span>LINE</span></h1>
+    <p class="sub">COLLAPSE MODE</p>
+    <p class="pitch">Everyone rides the same neon track. It crumbles behind you, faster and faster. Crash or fall behind and you're out. Last rider standing wins.</p>
+    <label class="field">Your name<input id="in-name" maxlength="16" autocomplete="off" placeholder="Rider"></label>
+    <button id="btn-create" class="btn primary">Create room</button>
+    <div class="join-row">
+      <input id="in-code" maxlength="4" autocomplete="off" placeholder="CODE">
+      <button id="btn-join" class="btn">Join</button>
+    </div>
+    <div class="keys">
+      <div><kbd>↑</kbd><kbd>W</kbd> throttle</div>
+      <div><kbd>↓</kbd><kbd>S</kbd> brake / reverse</div>
+      <div><kbd>←</kbd><kbd>A</kbd> lean back</div>
+      <div><kbd>→</kbd><kbd>D</kbd> lean forward</div>
+    </div>
+    <p class="hint">Flip in the air for bonus points. Land on your wheels, not your head.</p>
+    <p id="err" class="err"></p>
+  </section>
+
+  <section id="s-lobby" class="panel hidden">
+    <p class="sub">ROOM CODE</p>
+    <div id="room-code" class="code"></div>
+    <button id="btn-copy" class="btn small">Copy invite link</button>
+    <ul id="lobby-players" class="players"></ul>
+    <button id="btn-start" class="btn primary">Start race</button>
+    <p id="lobby-wait" class="hint">Waiting for the host to start…</p>
+    <p class="hint">Riding alone works too: the track still collapses.</p>
+    <button id="btn-leave" class="btn ghost small">Leave room</button>
+  </section>
+
+  <section id="s-results" class="panel hidden">
+    <h2 id="res-title">RESULTS</h2>
+    <table id="res-table"><thead><tr><th>#</th><th>Rider</th><th class="num">Dist</th><th class="num">Flips</th><th class="num">Score</th><th class="num">Wins</th></tr></thead><tbody></tbody></table>
+    <button id="btn-again" class="btn primary">Ride again</button>
+    <p id="res-wait" class="hint">Waiting for the host to start the next round…</p>
+    <button id="btn-leave2" class="btn ghost small">Leave room</button>
+  </section>
+</div>
+
+<div id="touch" class="hidden">
+  <div class="tleft"><button data-k="back">↺</button><button data-k="fwd">↻</button></div>
+  <div class="tright"><button data-k="brake">◀</button><button data-k="gas">▶</button></div>
+</div>
+
+<script src="shared.js"></script>
+<script src="client.js"></script>
+</body>
+</html>
