@@ -488,6 +488,12 @@
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
     glowStroke('#00f0ff', 3, 1);
 
+    // platforms: upper decks and floating stones
+    for (const pl of track.plats) {
+      if (pl.x1 < viewL || pl.x0 > viewR) continue;
+      drawPlatform(pl, viewL, viewR, viewB, cx, t);
+    }
+
     // distance markers every 100 m
     ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
     const mStep = 100 * S.PX_PER_M;
@@ -501,17 +507,59 @@
     if (t <= S.COLLAPSE.delay - 0.5) return;
     const c0 = Math.max(0, Math.floor(Math.max(viewL, cx - 1600) / step));
     const c1 = Math.min(Math.floor(cx / step), i1);
-    for (let i = c0; i < c1; i++) {
-      const ya = track.sample(i), yb = track.sample(i + 1);
-      if (Number.isNaN(ya) || Number.isNaN(yb)) continue;
-      const x = i * step; const behind = cx - x;
-      const fall = Math.pow(behind / 220, 2) * 90 * (0.6 + hash(i) * 0.8);
-      const rot = (hash(i + 7) - 0.5) * behind / 180;
-      const a = Math.max(0, 1 - behind / 1600);
-      ctx.save(); ctx.translate(x + step / 2, (ya + yb) / 2 + fall); ctx.rotate(rot);
-      ctx.beginPath(); ctx.moveTo(-step / 2, (ya - yb) / 2); ctx.lineTo(step / 2, (yb - ya) / 2);
-      glowStroke(behind < 90 ? '#ff2bd6' : '#ff5a5a', 2.5, a);
-      ctx.restore();
+    for (let i = c0; i < c1; i++) crumblePiece(i * step, track.sample(i), track.sample(i + 1), i, cx);
+  }
+
+  function crumblePiece(x, ya, yb, seed, cx) {
+    if (Number.isNaN(ya) || Number.isNaN(yb)) return;
+    const step = track.step; const behind = cx - x;
+    const fall = Math.pow(behind / 220, 2) * 90 * (0.6 + hash(seed) * 0.8);
+    const rot = (hash(seed + 7) - 0.5) * behind / 180;
+    const a = Math.max(0, 1 - behind / 1600);
+    ctx.save(); ctx.translate(x + step / 2, (ya + yb) / 2 + fall); ctx.rotate(rot);
+    ctx.beginPath(); ctx.moveTo(-step / 2, (ya - yb) / 2); ctx.lineTo(step / 2, (yb - ya) / 2);
+    glowStroke(behind < 90 ? '#ff2bd6' : '#ff5a5a', 2.5, a);
+    ctx.restore();
+  }
+
+  const PLAT_COLOR = { deck: '#a78bff', stone: '#ffb000' };
+  function drawPlatform(pl, viewL, viewR, viewB, cx, t) {
+    const step = track.step; const n = pl.ys.length;
+    const crumbling = t > S.COLLAPSE.delay - 0.5;
+    const iStart = Math.max(0, Math.ceil((Math.max(viewL, crumbling ? cx : -Infinity) - pl.x0) / step));
+    const iEnd = Math.min(n - 1, Math.floor((viewR - pl.x0) / step));
+    const color = PLAT_COLOR[pl.kind] || '#a78bff';
+    if (iEnd > iStart) {
+      // supports / underside
+      ctx.beginPath();
+      if (pl.kind === 'deck') {
+        for (let i = iStart; i <= iEnd; i++) {
+          const x = pl.x0 + i * step, y = pl.ys[i];
+          i === iStart ? ctx.moveTo(x, y + 8) : ctx.lineTo(x, y + 8);
+        }
+        for (let i = iStart; i <= iEnd; i++) {
+          const x = pl.x0 + i * step;
+          if (Math.round(x) % 140 !== 0) continue;
+          const g = track.groundY(x);
+          ctx.moveTo(x, pl.ys[i] + 8); ctx.lineTo(x, Number.isNaN(g) ? viewB : g);
+        }
+        glowStroke(color, 1.2, 0.35);
+      } else {
+        const x0 = pl.x0 + iStart * step, x1 = pl.x0 + iEnd * step;
+        const yb = pl.ys[iStart];
+        ctx.moveTo(x0, yb); ctx.lineTo(x0 + (x1 - x0) * 0.3, yb + 26); ctx.lineTo(x0 + (x1 - x0) * 0.7, yb + 22); ctx.lineTo(x1, pl.ys[iEnd]);
+        ctx.fillStyle = 'rgba(255,176,0,.07)'; ctx.fill();
+        glowStroke(color, 1.2, 0.4);
+      }
+      // riding surface
+      ctx.beginPath();
+      for (let i = iStart; i <= iEnd; i++) { const x = pl.x0 + i * step; i === iStart ? ctx.moveTo(x, pl.ys[i]) : ctx.lineTo(x, pl.ys[i]); }
+      glowStroke(color, 3, 1);
+    }
+    if (crumbling && pl.x0 < cx) {
+      const a0 = Math.max(0, Math.floor((Math.max(viewL, cx - 1600) - pl.x0) / step));
+      const a1 = Math.min(n - 1, Math.floor((cx - pl.x0) / step));
+      for (let i = a0; i < a1; i++) crumblePiece(pl.x0 + i * step, pl.ys[i], pl.ys[i + 1], i + pl.x0, cx);
     }
   }
 
@@ -584,5 +632,5 @@
   requestAnimationFrame(frame);
 
   // test hook
-  window.__voltline = { get bike() { return bike; }, get room() { return room; }, get ghosts() { return ghosts; }, keys };
+  window.__voltline = { get bike() { return bike; }, get track() { return track; }, get room() { return room; }, get ghosts() { return ghosts; }, keys };
 })();

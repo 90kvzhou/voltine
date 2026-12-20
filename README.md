@@ -5,6 +5,11 @@ An online neon stunt bike race. Everyone in a room rides the same seeded track a
 - Distance earns points (1 per metre). Landed flips earn bonuses (500 for one, 1600 for a double, ...). Big air earns a little extra.
 - The run ends if the rider's head or body touches the ground, you fall into a gap, or the collapse catches you.
 - Controls: Up/W throttle, Down/S brake and reverse, Left/A lean back, Right/D lean forward. On phones, on-screen buttons appear.
+- Tracks mix hills, kickers and pits with special sections:
+  - **Upper decks (two layers):** a kicker launches fast riders onto a purple elevated deck; slower riders, or anyone who drops through a hole in the deck, take the lower road underneath.
+  - **Mega ramps:** big launches with long landings, the best place to throw flips.
+  - **Floating stones:** amber stepping stones over a long pit. Falling in ends your run.
+  - **Tabletops and drop-offs.**
 - Rooms use a 4-letter code, up to 8 riders. The host starts each round; "Copy invite link" shares `?room=CODE`.
 
 ## Run locally

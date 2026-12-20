@@ -22,7 +22,9 @@ function bot(b, tr) {
   const pang = Math.atan2(F.py - R.py, F.px - R.px);
   const w = (ang - pang) * 120;
   const x = (R.x + F.x) / 2;
-  let s = tr.slopeAt(x + (b.air > 0 ? 80 : 40)); if (!Number.isFinite(s)) s = tr.slopeAt(x + 200);
+  const y = (R.y + F.y) / 2;
+  const look = (dx) => { const sb = tr.surfaceBelow(x + dx, y - 30); return sb ? sb.slope : NaN; };
+  let s = look(b.air > 0 ? 80 : 40); if (!Number.isFinite(s)) s = look(200);
   const target = Math.atan(Number.isFinite(s) ? s : 0);
   const err = ang - target;
   return { throttle: b.speed > 600 ? 0 : 1, lean: Math.max(-1, Math.min(1, -err * 4 - w * 0.5)) };
@@ -37,7 +39,13 @@ for (let s = 1; s <= 10; s++) {
 // Flips are landable: lean back for ~280 degrees of rotation, then level out with the bot
 let flipsLanded = 0;
 for (let s = 1; s <= 20; s++) {
-  r = run(s, 40, (b, tr) => { const o = bot(b, tr); if (b.air > 0.15 && b.rot > -4.9) o.lean = -1; return o; });
+  r = run(s, 40, (b, tr) => {
+    const o = bot(b, tr);
+    // only go for it off a big launch (mega ramps): lean back ~280 degrees, then level out
+    if (b.air > 0 && b.air < 0.02) { const [R, F] = b.pts; b._go = ((R.y - R.py) + (F.y - F.py)) / 2 * 120 < -330; }
+    if (b._go && b.air > 0.05 && b.rot > -4.9) o.lean = -1;
+    return o;
+  });
   flipsLanded += r.b.flips;
 }
 console.log('flips landed by scripted rider over 20 tracks:', flipsLanded);
