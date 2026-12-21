@@ -194,7 +194,7 @@
     bike = racing ? S.createBike(track) : null;
     goLocal = performance.now() + inMs;
     raceOn = true; crashSent = false; crashedAt = 0; results = null;
-    ghosts.clear(); sparks.length = 0; cam.init = false;
+    ghosts.clear(); sparks.length = 0; cam.init = false; cam.zf = null; cam.spd = null; cam.hMax = 0;
     $('popups').innerHTML = '';
     $('banner').classList.add('hidden');
     if (!racing) banner('SPECTATING', 'You will ride from the next round');
@@ -369,14 +369,21 @@
     const baseZoom = Math.max(0.55, Math.min(1.25, H / 760));
     const target = track ? cameraTarget(now) : { x: performance.now() * 0.15, y: 0 };
     // Zoom out with speed and with height above the track, so big air stays in frame
+    // Calm zoom: driven by speed and air height averaged over a few seconds, so it
+    // doesn't pump in and out on every bump. Keeping the rider in frame is the
+    // position clamp's job below, not the zoom's.
     let zf = 1;
     if (track && target.focus) {
-      const fast = Math.max(0, Math.abs(target.speed || 0) - 450) / 1400;
       const sb = track.surfaceBelow(target.focus.x, target.focus.y);
-      const high = sb ? Math.max(0, sb.y - target.focus.y - 60) / 900 : 0.25;
-      zf = Math.max(0.68, 1 - fast - high);
+      const h = sb ? Math.max(0, sb.y - target.focus.y - 60) : 200;
+      cam.spd = cam.spd == null ? Math.abs(target.speed || 0) : cam.spd + (Math.abs(target.speed || 0) - cam.spd) * 0.01;
+      cam.hMax = Math.max(h, (cam.hMax || 0) * 0.995); // remembers recent big air, fades over ~3 s
+      const fast = Math.max(0, cam.spd - 450) / 2000;
+      const high = Math.max(0, cam.hMax - 120) / 1500;
+      zf = Math.max(0.75, 1 - fast - high);
     }
-    cam.zf = cam.zf == null ? zf : cam.zf + (zf - cam.zf) * (zf < cam.zf ? 0.08 : 0.03);
+    if (cam.zf == null) cam.zf = zf;
+    if (Math.abs(zf - cam.zf) > 0.03) cam.zf += (zf - cam.zf) * (zf < cam.zf ? 0.012 : 0.005);
     const zoom = baseZoom * cam.zf;
     if (!cam.init) { cam.x = target.x; cam.y = target.y; cam.init = true; }
     cam.x += (target.x - cam.x) * 0.12; cam.y += (target.y - cam.y) * 0.1;
