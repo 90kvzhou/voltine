@@ -2,11 +2,11 @@
 
 An online neon stunt bike race. Everyone in a room rides the same seeded track at once (other riders are see-through ghosts that never collide). The track crumbles behind the pack, faster and faster. Crash or fall behind the collapse and you're out. Last rider standing wins.
 
-- Distance earns points (1 per metre). Landed flips earn bonuses (500 for one, 1600 for a double, ...). Big air earns a little extra.
+- Distance earns points (1 per metre). Landed flips earn bonuses: a backflip is 500 and a front flip 750 (they're harder to land), with extra for doubles and more. Big air earns a little extra.
 - The run ends if the rider's head or body touches the ground, you fall into a gap, or the collapse catches you.
 - Controls: Up/W throttle, Down/S brake and reverse, Left/A lean back, Right/D lean forward. On phones, on-screen buttons appear.
 - Tracks mix hills, kickers and pits with special sections:
-  - **Upper decks (two layers):** a kicker launches fast riders onto a purple elevated deck; slower riders, or anyone who drops through a hole in the deck, take the lower road underneath.
+  - **Upper decks (two layers):** a kicker launches fast riders onto a purple elevated deck; slower riders, or anyone who drops through a hole in the deck, take the lower road underneath. Hitting a deck's underside with your body is a wipeout.
   - **Mega ramps:** big launches with long landings, the best place to throw flips.
   - **Floating stones:** amber stepping stones over a long pit. Falling in ends your run.
   - **Tabletops and drop-offs.**

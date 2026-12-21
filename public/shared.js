@@ -25,8 +25,12 @@
   const BOUNCE = 0.45;        // share of landing impact bounced back up
   const LANDING_KEEP = 1.0;  // on touchdown, forward speed is capped to horizontal speed before it
   const OVERSPEED_DRAG = 2.5; // how hard speed above VMAX bleeds off on the ground
+  const BACKFLIP_PTS = 500;
+  const FRONTFLIP_PTS = 750; // front flips are harder to land (blind landing), so they pay 50% more
   const LAND_SETTLE = 0.08; // seconds on the ground before a jump counts as landed
   const SPIN_MAX = 8;        // top spin speed in the air (rad/s, ~460 deg/s)
+
+  const DECK_HEADROOM = 115; // min gap between the lower road and an upper deck (rider is ~75 tall)
 
   const COLLAPSE = { start: -500, delay: 3, v0: 200, a: 8, vmax: 900 };
 
@@ -119,7 +123,7 @@
       const h = r(70, 100);
       ramp(r(160, 210), h);
       const lipX = x(), top = y;
-      const depth = r(110, 170);
+      const depth = r(140, 200);
       const drop = h + depth;
       landing(drop / 0.5, drop);
       const lowLen = r(700, 1200 + 400 * d);
@@ -155,12 +159,28 @@
           yy -= lift * tail * tail;
           samples.push(yy);
         }
-        platform(px, samples, 'deck');
+        addDeck(px, samples);
         if (stop >= deckEnd) break;
         holeAt.splice(holeAt.indexOf(holeAt.find((hx) => snap(hx) === stop)), 1);
         px = snap(stop + r(80, 120 + 40 * d));
-        py += r(-10, 20);
+        py += r(5, 25); // next piece a bit lower so you land on it from above
       }
+    }
+    // Keep only the part of a deck piece with enough headroom over the lower road,
+    // since hitting a deck's underside wipes you out.
+    function addDeck(x0, samples) {
+      let bestA = 0, bestLen = 0, a = -1;
+      for (let i = 0; i <= samples.length; i++) {
+        let ok = false;
+        if (i < samples.length) {
+          const gi = Math.round((x0 + i * STEP) / STEP);
+          const g = gi < ys.length ? ys[gi] : y;
+          ok = Number.isNaN(g) || g - samples[i] >= DECK_HEADROOM;
+        }
+        if (ok && a < 0) a = i;
+        if (!ok && a >= 0) { if (i - a > bestLen) { bestLen = i - a; bestA = a; } a = -1; }
+      }
+      if (bestLen >= 12) platform(x0 + bestA * STEP, samples.slice(bestA, bestA + bestLen), 'deck');
     }
     // A long pit crossed on floating stones. Falling in ends your run.
     function stones(d) {
@@ -383,7 +403,12 @@
     const refOff = ref === p ? -2 : WHEEL_R - 6;
     let best = Infinity;
     forEachSeg(track, p.x, reach, (ax, ay, bx, by, pl) => {
-      if (pl && !onTopOf(ref, refOff, ax, ay, bx, by)) return;
+      // Wheels only touch a platform from above. The rider's body also hits one
+      // from underneath (smacking a deck's underside from the lower road wipes you
+      // out), but not when it's above the deck while the wheels dip below an edge.
+      if (pl && !onTopOf(ref, refOff, ax, ay, bx, by)) {
+        if (ref === p || onTopOf(p, 0, ax, ay, bx, by)) return;
+      }
       const h = segHit(p.x, p.y, reach, ax, ay, bx, by);
       if (!h) return;
       const c = reach - h.pen;
@@ -521,7 +546,8 @@
       const nFlips = countInversions(b.ang0, b.rot);
       let pts = 0; let label = '';
       if (nFlips > 0) {
-        pts += 500 * nFlips + 300 * nFlips * (nFlips - 1);
+        const base = b.rot < 0 ? BACKFLIP_PTS : FRONTFLIP_PTS;
+        pts += base * nFlips + (base * 0.6) * nFlips * (nFlips - 1);
         b.flips += nFlips;
         label = (b.rot < 0 ? 'BACKFLIP' : 'FRONTFLIP') + (nFlips > 1 ? ' x' + nFlips : '');
       }

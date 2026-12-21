@@ -54,5 +54,14 @@ for (let s = 1; s <= 6; s++) {
 }
 console.log('flips landed off big ramps:', flipsLanded, '/', flipTries);
 assert(flipsLanded > 0, 'no flip could be landed');
+// Hitting the underside of an upper deck from the lower road is a wipeout
+{
+  const tr = S.buildTrack(2); const pl = tr.plats.find((q) => q.kind === 'deck' && q.ys.length > 40);
+  const x = pl.x0 + 150; const b = S.createBike(tr, x);
+  for (const p of b.pts) { p.py = p.y + 9; } // launch straight up at ~1000 px/s
+  for (let t = 0; t < 1 && !b.crashed; t += dt) S.stepBike(b, tr, {}, dt);
+  assert.strictEqual(b.crashed, 'Wiped out', 'deck underside should wipe you out');
+  console.log('deck underside hit -> wipeout ok');
+}
 console.log('avg bot survival', (tot / 10).toFixed(1));
 console.log('sim tests passed');
