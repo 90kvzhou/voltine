@@ -18,6 +18,7 @@
   let results = null;
   const ghosts = new Map();  // id -> { buf: [{at, p}], alive, s, d }
   const cam = { x: 0, y: 0, zoom: 1, init: false };
+  let lastView = null;
   const sparks = [];
   const keys = { gas: false, brake: false, back: false, fwd: false };
   let W = 0, H = 0, DPR = 1;
@@ -347,11 +348,12 @@
 
   function cameraTarget(now) {
     if (bike && (!bike.crashed || now - crashedAt < 1800)) {
-      const [R, F] = bike.pts; return { x: (R.x + F.x) / 2 + Math.max(-50, Math.min(220, bike.speed * 0.25)), y: (R.y + F.y) / 2 };
+      const [R, F, Hd] = bike.pts; const fx = (R.x + F.x + Hd.x) / 3, fy = (R.y + F.y + Hd.y) / 3;
+      return { x: fx + Math.max(-50, Math.min(260, bike.speed * 0.28)), y: (R.y + F.y) / 2, focus: { x: fx, y: fy }, speed: bike.speed };
     }
     let best = null;
     for (const gh of ghosts.values()) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && (!best || p[0] > best[0])) best = p; }
-    if (best) return { x: (best[0] + best[2]) / 2 + 120, y: (best[1] + best[3]) / 2 };
+    if (best) { const fx = (best[0] + best[2]) / 2, fy = (best[1] + best[3]) / 2; return { x: fx + 120, y: fy, focus: { x: fx, y: fy }, speed: 600 }; }
     if (bike) { const [R, F] = bike.pts; return { x: (R.x + F.x) / 2, y: (R.y + F.y) / 2 }; }
     return { x: S.SPAWN_X, y: 0 };
   }
@@ -364,11 +366,31 @@
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
 
     const t = raceOn ? raceTime() : 0;
-    const zoom = Math.max(0.55, Math.min(1.25, H / 760));
+    const baseZoom = Math.max(0.55, Math.min(1.25, H / 760));
     const target = track ? cameraTarget(now) : { x: performance.now() * 0.15, y: 0 };
+    // Zoom out with speed and with height above the track, so big air stays in frame
+    let zf = 1;
+    if (track && target.focus) {
+      const fast = Math.max(0, Math.abs(target.speed || 0) - 450) / 1400;
+      const sb = track.surfaceBelow(target.focus.x, target.focus.y);
+      const high = sb ? Math.max(0, sb.y - target.focus.y - 60) / 900 : 0.25;
+      zf = Math.max(0.68, 1 - fast - high);
+    }
+    cam.zf = cam.zf == null ? zf : cam.zf + (zf - cam.zf) * (zf < cam.zf ? 0.08 : 0.03);
+    const zoom = baseZoom * cam.zf;
     if (!cam.init) { cam.x = target.x; cam.y = target.y; cam.init = true; }
-    cam.x += (target.x - cam.x) * 0.12; cam.y += (target.y - cam.y) * 0.08;
+    cam.x += (target.x - cam.x) * 0.12; cam.y += (target.y - cam.y) * 0.1;
+    // Hard limits: the rider never leaves the middle 70% of the screen
+    if (target.focus) {
+      const sy = H * 0.58 + (target.focus.y - cam.y) * zoom;
+      if (sy < H * 0.15) cam.y = target.focus.y - (H * 0.15 - H * 0.58) / zoom;
+      if (sy > H * 0.85) cam.y = target.focus.y - (H * 0.85 - H * 0.58) / zoom;
+      const sx = W * 0.38 + (target.focus.x - cam.x) * zoom;
+      if (sx < W * 0.12) cam.x = target.focus.x - (W * 0.12 - W * 0.38) / zoom;
+      if (sx > W * 0.8) cam.x = target.focus.x - (W * 0.8 - W * 0.38) / zoom;
+    }
     const ox = W * 0.38 - cam.x * zoom, oy = H * 0.58 - cam.y * zoom;
+    if (bike) { const [R, F] = bike.pts; lastView = { sx: ox + (R.x + F.x) / 2 * zoom, sy: oy + (R.y + F.y) / 2 * zoom, zoom, W, H }; }
 
     drawBackdrop(cam.x, zoom, now);
 
@@ -637,5 +659,5 @@
   requestAnimationFrame(frame);
 
   // test hook
-  window.__voltline = { get bike() { return bike; }, get track() { return track; }, get room() { return room; }, get ghosts() { return ghosts; }, keys };
+  window.__voltline = { get view() { return lastView; }, get bike() { return bike; }, get track() { return track; }, get room() { return room; }, get ghosts() { return ghosts; }, keys };
 })();

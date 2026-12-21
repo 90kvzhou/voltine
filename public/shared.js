@@ -16,8 +16,8 @@
   const WHEELBASE = 60;
   const HEAD_UP = 46;
   const GRAVITY = 1050; // a little floaty: longer air, softer landings
-  const ACCEL = 3000;
-  const VMAX = 820;
+  const ACCEL = 3300;
+  const VMAX = 960;
   const LEAN_AIR = 1890;     // lean strength in the air (lower = gentler); scaled with wheelbase so spin feel is unchanged
   const LEAN_GROUND = 1220;  // lean strength with both wheels on the ground
   const LEAN_PIVOT = 1700;   // lean strength with one wheel down (lets you save a snagged wheel)
@@ -32,7 +32,7 @@
 
   const DECK_HEADROOM = 115; // min gap between the lower road and an upper deck (rider is ~75 tall)
 
-  const COLLAPSE = { start: -500, delay: 3, v0: 200, a: 8, vmax: 900 };
+  const COLLAPSE = { start: -500, delay: 3, v0: 230, a: 9.2, vmax: 1050 }; // vmax stays above rider VMAX so every round ends
 
   function mulberry32(a) {
     return function () {
