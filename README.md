@@ -10,6 +10,7 @@ An online neon stunt bike race. Everyone in a room rides the same seeded track a
   - **Mega ramps:** big launches with long landings, the best place to throw flips.
   - **Floating stones:** amber stepping stones over a long pit. Falling in ends your run.
   - **Tabletops and drop-offs.**
+- Sound effects are generated in the browser (engine, landings, flips, crashes, countdown, collapse rumble). Press M or the corner button to mute.
 - Rooms use a 4-letter code, up to 8 riders. The host starts each round; "Copy invite link" shares `?room=CODE`.
 
 ## Run locally

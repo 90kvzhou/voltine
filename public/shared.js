@@ -343,13 +343,15 @@
   // Closest approach of circle (px, py, r) to segment a-b. Returns null if clear,
   // else { nx, ny, pen, side } where side is the centre's signed height above the
   // segment's line.
-  function segHit(px, py, r, ax, ay, bx, by) {
+  // thin: treat the segment as a thin plank (platforms seen by the rider's body),
+  // so being underneath it is not the same as being inside it.
+  function segHit(px, py, r, ax, ay, bx, by, thin) {
     const ex = bx - ax, ey = by - ay; const L2 = ex * ex + ey * ey; if (L2 < 1e-9) return null;
     const len = Math.sqrt(L2);
     const unx = ey / len, uny = -ex / len;                 // "up" normal of the segment
     const side = (px - ax) * unx + (py - ay) * uny;
     let t = ((px - ax) * ex + (py - ay) * ey) / L2;
-    if (t > 0 && t < 1 && side < 0) return { nx: unx, ny: uny, pen: r - side, side }; // sunk below the surface
+    if (!thin && t > 0 && t < 1 && side < 0) return { nx: unx, ny: uny, pen: r - side, side }; // sunk below the surface
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const dx = px - (ax + ex * t), dy = py - (ay + ey * t); const d = Math.hypot(dx, dy);
     if (d >= r) return null;
@@ -408,8 +410,9 @@
       // out), but not when it's above the deck while the wheels dip below an edge.
       if (pl && !onTopOf(ref, refOff, ax, ay, bx, by)) {
         if (ref === p || onTopOf(p, 0, ax, ay, bx, by)) return;
+        if (p.y - p.py > 0.5) return; // falling past a deck's front edge isn't hitting its underside
       }
-      const h = segHit(p.x, p.y, reach, ax, ay, bx, by);
+      const h = segHit(p.x, p.y, reach, ax, ay, bx, by, !!pl && ref !== p);
       if (!h) return;
       const c = reach - h.pen;
       if (c < best) best = c;

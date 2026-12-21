@@ -69,6 +69,7 @@
   });
 
   function resetToHome() {
+    Sound.engine(false, 0, 0); Sound.rumble(0);
     room = null; raceOn = false; bike = null; track = null; results = null; ghosts.clear();
     $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden');
     history.replaceState(null, '', location.pathname);
@@ -124,6 +125,77 @@
     b.classList.remove('hidden');
   }
 
+
+  // ---------- sound (synthesised with Web Audio; no files) ----------
+  const Sound = (() => {
+    let ac = null, master = null, eng = null, rumble = null, noiseBuf = null;
+    let muted = localStorage.getItem('voltline-muted') === '1';
+    function init() {
+      if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      ac = new AC();
+      master = ac.createGain(); master.gain.value = muted ? 0 : 0.6; master.connect(ac.destination);
+      noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      // engine: saw + sub square through a lowpass
+      const g = ac.createGain(); g.gain.value = 0;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500; lp.Q.value = 4;
+      const o1 = ac.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 60;
+      const o2 = ac.createOscillator(); o2.type = 'square'; o2.frequency.value = 30;
+      const g2 = ac.createGain(); g2.gain.value = 0.5;
+      o1.connect(lp); o2.connect(g2); g2.connect(lp); lp.connect(g); g.connect(master); o1.start(); o2.start();
+      eng = { g, lp, o1, o2 };
+      // collapse rumble: looped low noise
+      const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const rl = ac.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 160;
+      const rg = ac.createGain(); rg.gain.value = 0;
+      src.connect(rl); rl.connect(rg); rg.connect(master); src.start();
+      rumble = { g: rg };
+    }
+    function noise(dur, freq, vol, type) {
+      if (!ac) return; const t = ac.currentTime;
+      const src = ac.createBufferSource(); src.buffer = noiseBuf;
+      const f = ac.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.value = freq;
+      const g = ac.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(f); f.connect(g); g.connect(master); src.start(t); src.stop(t + dur + 0.05);
+    }
+    function tone(freq, dur, vol, type, when, slideTo) {
+      if (!ac) return; const t = ac.currentTime + (when || 0);
+      const o = ac.createOscillator(); o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+    }
+    return {
+      init,
+      engine(on, speed, throttle) {
+        if (!eng) return; const t = ac.currentTime;
+        const f = 48 + Math.min(1, Math.abs(speed) / 960) * 95 + (throttle > 0 ? 12 : 0);
+        eng.o1.frequency.setTargetAtTime(f, t, 0.06); eng.o2.frequency.setTargetAtTime(f / 2, t, 0.06);
+        eng.lp.frequency.setTargetAtTime(250 + f * 3 + (throttle > 0 ? 500 : 0), t, 0.06);
+        eng.g.gain.setTargetAtTime(on ? (throttle > 0 ? 0.07 : 0.035) : 0, t, 0.1);
+      },
+      rumble(level) { if (rumble) rumble.g.gain.setTargetAtTime(Math.max(0, Math.min(1, level)) * 0.6, ac.currentTime, 0.15); },
+      land(impact) { const v = Math.min(1, impact); noise(0.16, 260 + 300 * v, 0.2 + 0.4 * v); tone(90, 0.12, 0.15 + 0.2 * v, 'sine', 0, 45); },
+      trick(front, n) {
+        const base = front ? [587, 740, 880, 1175] : [523, 659, 784, 1047];
+        const notes = n > 1 ? base.concat(base.map((x) => x * 2)) : base;
+        notes.forEach((f, i) => tone(f, 0.12, 0.12, 'triangle', i * 0.06));
+      },
+      crash() { noise(0.7, 1200, 0.55); tone(320, 0.55, 0.2, 'sawtooth', 0, 55); },
+      beep(go) { tone(go ? 880 : 440, go ? 0.4 : 0.15, 0.18, 'square'); },
+      win() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.25, 0.14, 'triangle', i * 0.09)); },
+      toggle() { muted = !muted; localStorage.setItem('voltline-muted', muted ? '1' : '0'); if (master) master.gain.value = muted ? 0 : 0.6; return muted; },
+      get muted() { return muted; },
+    };
+  })();
+  const muteBtn = $('btn-mute');
+  function showMute() { muteBtn.textContent = Sound.muted ? 'SOUND OFF (M)' : 'SOUND ON (M)'; muteBtn.classList.toggle('off', Sound.muted); }
+  muteBtn.addEventListener('click', () => { Sound.init(); Sound.toggle(); showMute(); muteBtn.blur(); });
+  showMute();
+  for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => Sound.init(), { capture: true });
+
   // ---------- network ----------
   let pendingOpen = null;
   function connect(onOpen) {
@@ -175,6 +247,8 @@
       }
       case 'results':
         results = m;
+        Sound.engine(false, 0, 0); Sound.rumble(0);
+        if (!m.solo && m.ranking[0] && m.ranking[0].id === myId) Sound.win();
         raceOn = raceOn && !!bike; // keep animating your crash for a moment
         setTimeout(() => {
           if (!results) return;
@@ -204,6 +278,7 @@
 
   function onMyCrash(fromServer) {
     crashedAt = performance.now();
+    Sound.crash(); Sound.engine(false, 0, 0);
     if (!fromServer && !crashSent) {
       crashSent = true;
       send({ t: 'crash', reason: bike.crashed, s: S.score(bike), d: S.distanceM(bike), f: bike.flips });
@@ -217,6 +292,7 @@
   const KEYMAP = { ArrowUp: 'gas', KeyW: 'gas', ArrowDown: 'brake', KeyS: 'brake', ArrowLeft: 'back', KeyA: 'back', ArrowRight: 'fwd', KeyD: 'fwd' };
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
+    if (e.code === 'KeyM' && !e.repeat) { Sound.toggle(); showMute(); return; }
     const k = KEYMAP[e.code]; if (k) { keys[k] = true; e.preventDefault(); }
   });
   window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
@@ -236,15 +312,15 @@
   }
 
   // ---------- simulation ----------
-  let acc = 0, last = performance.now();
+  let acc = 0, last = performance.now(), lastCount = '', airborne = 0;
   function update(now) {
     let frame = Math.min(0.1, (now - last) / 1000); last = now;
     if (!raceOn || !track) return;
     const t = raceTime();
     const cd = $('countdown');
-    if (t < 0) { cd.classList.remove('hidden'); cd.textContent = String(Math.ceil(-t)); }
-    else if (t < 0.8) { cd.classList.remove('hidden'); cd.textContent = 'GO!'; }
-    else cd.classList.add('hidden');
+    const label = t < 0 ? String(Math.ceil(-t)) : t < 0.8 ? 'GO!' : '';
+    if (label !== lastCount) { if (label && Number(label) <= 3) Sound.beep(false); if (label === 'GO!') Sound.beep(true); lastCount = label; }
+    if (label) { cd.classList.remove('hidden'); cd.textContent = label; } else cd.classList.add('hidden');
 
     if (bike) {
       acc += frame;
@@ -255,7 +331,15 @@
       }
       if (!bike.crashed && t >= 0 && S.bikeX(bike) < S.collapseX(t)) S.crash(bike, 'Swallowed by the collapse');
       if (bike.crashed && !crashedAt) onMyCrash(false);
-      while (bike.events.length) { const e = bike.events.shift(); popup(e.label, e.pts); burst(S.bikeX(bike), bike.pts[1].y, '#b6ff00', 24); }
+      while (bike.events.length) {
+        const e = bike.events.shift(); popup(e.label, e.pts); burst(S.bikeX(bike), bike.pts[1].y, '#b6ff00', 24);
+        if (/FLIP/.test(e.label)) Sound.trick(/FRONT/.test(e.label), Number((e.label.match(/x(\d+)/) || [0, 1])[1]));
+      }
+      // engine and landing sounds
+      const grounded = bike.gR || bike.gF;
+      Sound.engine(!bike.crashed && t >= 0, bike.speed, inp.throttle);
+      if (!grounded && bike.air > 0.25) airborne = Math.max(airborne, bike.air);
+      if (grounded && airborne > 0) { if (!bike.crashed) Sound.land(airborne / 1.2); airborne = 0; }
       if (!bike.crashed && now - lastSend > SEND_MS) {
         lastSend = now;
         const [R, F, Hd] = bike.pts;
@@ -263,8 +347,11 @@
         send({ t: 'state', p: [r1(R.x), r1(R.y), r1(F.x), r1(F.y), r1(Hd.x), r1(Hd.y), r1(bike.spin % 100)], x: Math.round(S.bikeX(bike)), s: S.score(bike), d: S.distanceM(bike), f: bike.flips });
       }
     }
+    if (!bike) Sound.engine(false, 0, 0);
     // sparks
     const cx = S.collapseX(Math.max(0, t));
+    const refX = bike && !bike.crashed ? S.bikeX(bike) : leaderX();
+    Sound.rumble(t > S.COLLAPSE.delay ? 0.15 + 0.85 * Math.max(0, 1 - (refX - cx) / 700) : 0);
     if (t > S.COLLAPSE.delay && Math.random() < 0.9) {
       const gy = track.groundY(cx);
       if (!Number.isNaN(gy)) sparks.push({ x: cx + Math.random() * 10, y: gy, vx: -60 - Math.random() * 160, vy: -Math.random() * 260, life: 0.6 + Math.random() * 0.6, c: Math.random() < 0.5 ? '#ff2bd6' : '#ff5a5a' });

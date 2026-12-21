@@ -63,5 +63,24 @@ assert(flipsLanded > 0, 'no flip could be landed');
   assert.strictEqual(b.crashed, 'Wiped out', 'deck underside should wipe you out');
   console.log('deck underside hit -> wipeout ok');
 }
+// Rolling off a deck entry slowly drops you to the lower road safely
+{
+  let crashes = 0, tries = 0;
+  for (let seed = 1; seed <= 4; seed++) {
+    const tr = S.buildTrack(seed);
+    for (const pl of tr.plats.filter((q) => q.kind === 'deck')) {
+      let lip = -1, best = 1e9;
+      for (let x = pl.x0 - 400; x < pl.x0; x += 10) { const g = tr.groundY(x); if (!Number.isNaN(g) && g < best) { best = g; lip = x; } }
+      const b = S.createBike(tr, lip - 400);
+      for (let t = 0; t < 8 && !b.crashed && S.bikeX(b) < lip + 700; t += dt) {
+        const o = bot(b, tr); o.throttle = b.speed < 150 ? 1 : (b.speed > 210 ? -1 : 0);
+        S.stepBike(b, tr, o, dt);
+      }
+      tries++; if (b.crashed) crashes++;
+    }
+  }
+  console.log('slow drops to the lower road:', tries - crashes, '/', tries, 'survived');
+  assert(crashes <= tries * 0.1, 'slow deck drops should be survivable');
+}
 console.log('avg bot survival', (tot / 10).toFixed(1));
 console.log('sim tests passed');
