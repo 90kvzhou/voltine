@@ -113,10 +113,10 @@
     renderLobby();
   }
 
-  function popup(label, pts) {
-    const d = document.createElement('div'); d.className = 'popup';
+  function popup(label, pts, kind) {
+    const d = document.createElement('div'); d.className = 'popup' + (kind ? ' ' + kind : '');
     d.textContent = label;
-    const sm = document.createElement('small'); sm.textContent = '+' + pts; d.appendChild(sm);
+    if (pts) { const sm = document.createElement('small'); sm.textContent = '+' + pts; d.appendChild(sm); }
     $('popups').appendChild(d); setTimeout(() => d.remove(), 1300);
   }
   function banner(title, sub) {
@@ -182,6 +182,10 @@
         const base = front ? [587, 740, 880, 1175] : [523, 659, 784, 1047];
         const notes = n > 1 ? base.concat(base.map((x) => x * 2)) : base;
         notes.forEach((f, i) => tone(f, 0.12, 0.12, 'triangle', i * 0.06));
+      },
+      combo(n) { // climbs higher the longer the combo
+        const up = Math.pow(2, Math.min(n - 3, 5) / 12);
+        [784, 988, 1175, 1568].forEach((f, i) => tone(f * up, 0.16, 0.13, 'square', 0.3 + i * 0.07));
       },
       crash() { noise(0.7, 1200, 0.55); tone(320, 0.55, 0.2, 'sawtooth', 0, 55); },
       beep(go) { tone(go ? 880 : 440, go ? 0.4 : 0.15, 0.18, 'square'); },
@@ -278,6 +282,7 @@
 
   function onMyCrash(fromServer) {
     crashedAt = performance.now();
+    $('popups').innerHTML = ''; // keep the wipeout banner readable
     Sound.crash(); Sound.engine(false, 0, 0);
     if (!fromServer && !crashSent) {
       crashSent = true;
@@ -332,8 +337,10 @@
       if (!bike.crashed && t >= 0 && S.bikeX(bike) < S.collapseX(t)) S.crash(bike, 'Swallowed by the collapse');
       if (bike.crashed && !crashedAt) onMyCrash(false);
       while (bike.events.length) {
-        const e = bike.events.shift(); popup(e.label, e.pts); burst(S.bikeX(bike), bike.pts[1].y, '#b6ff00', 24);
-        if (/FLIP/.test(e.label)) Sound.trick(/FRONT/.test(e.label), Number((e.label.match(/x(\d+)/) || [0, 1])[1]));
+        const e = bike.events.shift(); popup(e.label, e.pts, e.kind);
+        if (e.kind !== 'distance') burst(S.bikeX(bike), bike.pts[1].y, e.kind === 'combo' ? '#ffb000' : '#b6ff00', 24);
+        if (e.kind === 'combo') Sound.combo(e.n);
+        if (e.kind === 'flip') Sound.trick(/FRONT/.test(e.label), Number((e.label.match(/x(\d+)/) || [0, 1])[1]));
       }
       // engine and landing sounds
       const grounded = bike.gR || bike.gF;
@@ -391,6 +398,14 @@
       $('h-dist').textContent = S.distanceM(bike) + ' m';
       $('h-score').textContent = S.score(bike);
       $('h-flips').textContent = bike.flips;
+      $('h-rate').textContent = 'x' + S.distanceRate(S.distanceM(bike));
+    }
+    const combo = bike && !bike.crashed ? S.comboState(bike) : { count: 0 };
+    $('combo').classList.toggle('hidden', !combo.count);
+    if (combo.count) {
+      $('combo-text').textContent = combo.count + (combo.count > 1 ? ' FLIPS' : ' FLIP') + (combo.next ? ' · NEXT +' + combo.next : '');
+      $('combo-fill').style.width = (100 * combo.left / S.COMBO_WINDOW) + '%';
+      $('combo').classList.toggle('hot', combo.count >= 3);
     }
     const refX = bike && !bike.crashed ? S.bikeX(bike) : leaderX();
     const gap = Math.max(0, (refX - cx) / S.PX_PER_M);

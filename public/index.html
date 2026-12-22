@@ -12,13 +12,14 @@
 
 <div id="hud" class="hidden">
   <div class="hud-left">
-    <div class="stat"><span class="label">DIST</span><span id="h-dist">0 m</span></div>
+    <div class="stat"><span class="label">DIST <b id="h-rate">x1</b></span><span id="h-dist">0 m</span></div>
     <div class="stat"><span class="label">SCORE</span><span id="h-score">0</span></div>
     <div class="stat"><span class="label">FLIPS</span><span id="h-flips">0</span></div>
   </div>
   <div class="hud-center">
     <div id="collapse-meter"><div id="collapse-fill"></div></div>
     <div id="collapse-text">COLLAPSE</div>
+    <div id="combo" class="hidden"><div id="combo-text"></div><div id="combo-meter"><div id="combo-fill"></div></div></div>
   </div>
   <div class="hud-right">
     <div id="h-alive"></div>
@@ -46,7 +47,7 @@
       <div><kbd>←</kbd><kbd>A</kbd> lean back</div>
       <div><kbd>→</kbd><kbd>D</kbd> lean forward</div>
     </div>
-    <p class="hint">Flip in the air for bonus points (front flips pay more). Land on your wheels, not your head. Press M to mute.</p>
+    <p class="hint">Flip in the air for bonus points (front flips pay more). Land 3 or more flips within 8 seconds for a combo bonus. Metres are worth more the farther you go. Land on your wheels, not your head. Press M to mute.</p>
     <p id="err" class="err"></p>
   </section>
 

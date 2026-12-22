@@ -50,6 +50,11 @@ tr.me td { background: rgba(0,240,255,.07); }
 #collapse-text { margin-top: 5px; font-size: 11px; letter-spacing: 3px; color: #ff8be8; }
 #collapse-text.danger { color: #ff5a5a; animation: blink .4s infinite alternate; }
 @keyframes blink { to { opacity: .35; } }
+#h-rate { color: #b6ff00; letter-spacing: 1px; }
+#combo { margin: 8px auto 0; width: 190px; font-size: 13px; font-weight: 800; letter-spacing: 2px; color: #b6ff00; white-space: nowrap; }
+#combo-meter { height: 4px; margin-top: 4px; border-radius: 2px; background: rgba(255,255,255,.14); overflow: hidden; }
+#combo-fill { height: 100%; background: currentColor; }
+#combo.hot { color: #ffb000; text-shadow: 0 0 8px #ffb000; }
 .hud-right { text-align: right; min-width: 150px; }
 #h-alive { font-size: 12px; letter-spacing: 3px; color: #b6ff00; text-shadow: 0 0 8px #b6ff00; }
 #h-board { list-style: none; margin: 6px 0 0; padding: 0; font-size: 13px; }
@@ -59,6 +64,8 @@ tr.me td { background: rgba(0,240,255,.07); }
 
 #popups { position: fixed; left: 50%; top: 30%; transform: translateX(-50%); pointer-events: none; z-index: 6; text-align: center; }
 .popup { font-size: 30px; font-weight: 900; font-style: italic; letter-spacing: 3px; color: #b6ff00; text-shadow: 0 0 10px #b6ff00, 0 0 24px #b6ff00; animation: pop 1.3s ease-out forwards; white-space: nowrap; }
+.popup.combo { color: #ffb000; text-shadow: 0 0 10px #ffb000, 0 0 24px #ffb000; }
+.popup.distance { font-size: 22px; color: #00f0ff; text-shadow: 0 0 10px #00f0ff; }
 .popup small { display: block; font-size: 18px; color: #fff; }
 @keyframes pop { 0% { transform: scale(.4); opacity: 0; } 15% { transform: scale(1.15); opacity: 1; } 30% { transform: scale(1); } 100% { transform: translateY(-60px); opacity: 0; } }
 #banner { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 6; text-align: center; pointer-events: none; font-size: 44px; font-weight: 900; font-style: italic; letter-spacing: 4px; color: #ff2bd6; text-shadow: 0 0 12px #ff2bd6, 0 0 30px #ff2bd6; }
@@ -69,6 +76,7 @@ tr.me td { background: rgba(0,240,255,.07); }
 #touch div { display: flex; gap: 14px; pointer-events: auto; }
 #touch button { width: 74px; height: 74px; border-radius: 50%; font-size: 30px; color: #00f0ff; background: rgba(0,240,255,.08); border: 2px solid rgba(0,240,255,.6); box-shadow: 0 0 12px rgba(0,240,255,.3); touch-action: none; }
 #touch button.on { background: rgba(0,240,255,.35); }
+@media (max-width: 960px) { .stat span:last-child { font-size: 20px; } .hud-left { gap: 14px; } .hud-center { width: 28vw; } #collapse-text { font-size: 10px; letter-spacing: 1px; } }
 @media (max-width: 640px) { .stat span:last-child { font-size: 18px; } .hud-left { gap: 12px; } .hud-center { top: 60px; } .logo { font-size: 40px; } .code { font-size: 48px; } }
 
 .mute { position: fixed; right: 14px; bottom: 12px; z-index: 11; padding: 6px 10px; font: 600 11px/1 inherit; font-family: inherit; letter-spacing: 2px; color: #00f0ff; background: rgba(8,6,22,.7); border: 1px solid rgba(0,240,255,.5); border-radius: 6px; cursor: pointer; }

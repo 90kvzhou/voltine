@@ -27,6 +27,13 @@
   const OVERSPEED_DRAG = 2.5; // how hard speed above VMAX bleeds off on the ground
   const BACKFLIP_PTS = 500;
   const FRONTFLIP_PTS = 750; // front flips are harder to land (blind landing), so they pay 50% more
+  // Combo: flips landed within the last COMBO_WINDOW seconds (a double counts as two).
+  // Two in a row is common, so the bonus starts at three and climbs steeply.
+  const COMBO_WINDOW = 8;
+  const COMBO_PTS = [0, 0, 0, 400, 900, 1600, 2500]; // indexed by flips in the window; the last value covers 6+
+  // Points per metre rise with distance: 1 for the first 1000 m, then 2, then 3 from 2000 m on.
+  const DIST_TIER_M = 1000;
+  const DIST_RATES = [1, 2, 3];
   const LAND_SETTLE = 0.08; // seconds on the ground before a jump counts as landed
   const SPIN_MAX = 8;        // top spin speed in the air (rad/s, ~460 deg/s)
 
@@ -324,7 +331,7 @@
       pts: [R, F, H],
       rest: [dist(R, F), dist(R, H), dist(F, H)],
       gR: false, gF: false, air: 0, rot: 0, lastAng: Math.atan2(F.y - R.y, F.x - R.x),
-      crashed: null, trick: 0, flips: 0, startX: x, maxX: x, spin: 0, speed: 0, lean: 0,
+      crashed: null, trick: 0, flips: 0, time: 0, combo: [], bestCombo: 0, startX: x, maxX: x, spin: 0, speed: 0, lean: 0,
       events: [],
     };
   }
@@ -424,6 +431,7 @@
 
   function stepBike(b, track, input, dt) {
     const [R, F, H] = b.pts;
+    b.time += dt;
     let dx = F.x - R.x, dy = F.y - R.y; const L = Math.hypot(dx, dy) || 1;
     dx /= L; dy /= L;
     const ux = dy, uy = -dx; // "up" perpendicular to the frame
@@ -536,7 +544,12 @@
     b.lastAng = ang;
 
     const cx = (R.x + F.x) / 2;
-    if (!b.crashed && cx > b.maxX) b.maxX = cx;
+    if (!b.crashed && cx > b.maxX) {
+      const before = distanceRate(distanceM(b));
+      b.maxX = cx;
+      const rate = distanceRate(distanceM(b));
+      if (rate > before) b.events.push({ kind: 'distance', label: rate + ' PTS PER METRE', pts: 0 });
+    }
   }
 
   function countInversions(a0, rot) {
@@ -547,28 +560,55 @@
   function landed(b) {
     if (b.air > 0.25 && !b.crashed) {
       const nFlips = countInversions(b.ang0, b.rot);
-      let pts = 0; let label = '';
+      let pts = 0; let label = ''; let combo = null;
       if (nFlips > 0) {
         const base = b.rot < 0 ? BACKFLIP_PTS : FRONTFLIP_PTS;
         pts += base * nFlips + (base * 0.6) * nFlips * (nFlips - 1);
         b.flips += nFlips;
         label = (b.rot < 0 ? 'BACKFLIP' : 'FRONTFLIP') + (nFlips > 1 ? ' x' + nFlips : '');
+        combo = addCombo(b, nFlips);
       }
       if (b.air > 1.1) { const ap = Math.round(b.air * 40); pts += ap; if (!label) label = 'BIG AIR'; }
-      if (pts > 0) { b.trick += pts; b.events.push({ label, pts }); }
+      if (pts > 0) { b.trick += pts; b.events.push({ kind: nFlips > 0 ? 'flip' : 'air', label, pts }); }
+      if (combo) { b.trick += combo.pts; b.events.push(combo); }
     }
     b.air = 0; b.rot = 0; b.groundT = 0;
+  }
+
+  // Record landed flips and return the combo bonus event they earn, if any.
+  function addCombo(b, nFlips) {
+    for (let i = 0; i < nFlips; i++) b.combo.push(b.time);
+    const n = comboState(b).count;
+    b.bestCombo = Math.max(b.bestCombo, n);
+    const pts = comboPts(n);
+    return pts > 0 ? { kind: 'combo', label: 'COMBO x' + n, pts, n } : null;
+  }
+  function comboPts(n) { return COMBO_PTS[Math.min(n, COMBO_PTS.length - 1)]; }
+  // Flips still inside the window, seconds until the oldest drops out, and what one more flip would pay.
+  function comboState(b) {
+    while (b.combo.length && b.time - b.combo[0] > COMBO_WINDOW) b.combo.shift();
+    const count = b.combo.length;
+    return { count, left: count ? COMBO_WINDOW - (b.time - b.combo[0]) : 0, next: comboPts(count + 1) };
   }
 
   function crash(b, reason) { if (!b.crashed) { b.crashed = reason; } }
 
   function bikeX(b) { return (b.pts[0].x + b.pts[1].x) / 2; }
   function distanceM(b) { return Math.max(0, Math.floor((b.maxX - b.startX) / PX_PER_M)); }
-  function score(b) { return distanceM(b) + b.trick; }
+  function distanceRate(m) { return DIST_RATES[Math.min(DIST_RATES.length - 1, Math.floor(m / DIST_TIER_M))]; }
+  function distancePts(m) {
+    let pts = 0;
+    DIST_RATES.forEach((rate, i) => {
+      const from = i * DIST_TIER_M, to = i === DIST_RATES.length - 1 ? Infinity : from + DIST_TIER_M;
+      pts += Math.max(0, Math.min(m, to) - from) * rate;
+    });
+    return pts;
+  }
+  function score(b) { return distancePts(distanceM(b)) + b.trick; }
 
   return {
-    STEP, TRACK_LEN, SPAWN_X, PX_PER_M, WHEEL_R, WHEELBASE, COLLAPSE,
+    STEP, TRACK_LEN, SPAWN_X, PX_PER_M, WHEEL_R, WHEELBASE, COLLAPSE, COMBO_WINDOW,
     mulberry32, buildTrack, collapseX, collapseSpeed,
-    createBike, stepBike, crash, bikeX, distanceM, score,
+    createBike, stepBike, crash, bikeX, distanceM, distanceRate, distancePts, comboState, comboPts, score,
   };
 });

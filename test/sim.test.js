@@ -82,5 +82,31 @@ assert(flipsLanded > 0, 'no flip could be landed');
   console.log('slow drops to the lower road:', tries - crashes, '/', tries, 'survived');
   assert(crashes <= tries * 0.1, 'slow deck drops should be survivable');
 }
+// Distance tiers: 1, then 2, then 3 points per metre
+assert.deepStrictEqual([0, 999, 1000, 1500, 2000, 3000].map(S.distancePts), [0, 999, 1000, 2000, 3000, 6000]);
+// Combo: drive real landings by handing the bike a finished flip just before it settles
+{
+  const tr = S.buildTrack(1);
+  const play = (jumps) => { // jumps: [seconds, flips]
+    const b = S.createBike(tr); const got = [];
+    for (const [at, n] of jumps) {
+      while (b.time < at) S.stepBike(b, tr, {}, dt);
+      b.air = 1; b.ang0 = 0; b.rot = -2 * Math.PI * n; b.groundT = 0;
+      while (b.air > 0) S.stepBike(b, tr, {}, dt);
+      const c = b.events.filter((e) => e.kind === 'combo'); b.events.length = 0;
+      got.push(c.length ? c[0].pts : 0);
+    }
+    return { got, b };
+  };
+  assert.deepStrictEqual(play([[1, 1], [3, 1], [5, 1], [7, 1]]).got, [0, 0, 400, 900]);
+  assert.deepStrictEqual(play([[1, 1], [6, 1], [11, 1], [16, 1]]).got, [0, 0, 0, 0], 'slow flips earn no combo');
+  assert.deepStrictEqual(play([[1, 1], [3, 2]]).got, [0, 400], 'a double counts as two');
+  assert.deepStrictEqual(play([[1, 1], [2, 1], [3, 1], [4, 1], [5, 1], [6, 1], [7, 1]]).got, [0, 0, 400, 900, 1600, 2500, 2500]);
+  const { b } = play([[1, 1], [2, 1], [3, 1]]);
+  assert.strictEqual(S.score(b), S.distancePts(S.distanceM(b)) + 3 * 500 + 400);
+  while (b.time < 12) S.stepBike(b, tr, {}, dt);
+  assert.strictEqual(S.comboState(b).count, 0, 'the combo runs out');
+  console.log('combo and distance scoring ok');
+}
 console.log('avg bot survival', (tot / 10).toFixed(1));
 console.log('sim tests passed');

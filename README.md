@@ -2,7 +2,8 @@
 
 An online neon stunt bike race. Everyone in a room rides the same seeded track at once (other riders are see-through ghosts that never collide). The track crumbles behind the pack, faster and faster. Crash or fall behind the collapse and you're out. Last rider standing wins.
 
-- Distance earns points (1 per metre). Landed flips earn bonuses: a backflip is 500 and a front flip 750 (they're harder to land), with extra for doubles and more. Big air earns a little extra.
+- Distance earns more the farther you go: 1 point per metre up to 1000 m, 2 up to 2000 m, then 3. Landed flips earn bonuses: a backflip is 500 and a front flip 750 (they're harder to land), with extra for doubles and more. Big air earns a little extra.
+- **Combo bonus:** each landing that makes it 3 or more flips in the last 8 seconds pays extra: 3 flips +400, 4 +900, 5 +1600, 6 or more +2500. A double flip counts as two. Two flips pay nothing extra.
 - The run ends if the rider's head or body touches the ground, you fall into a gap, or the collapse catches you.
 - Controls: Up/W throttle, Down/S brake and reverse, Left/A lean back, Right/D lean forward. On phones, on-screen buttons appear.
 - Tracks mix hills, kickers and pits with special sections:
@@ -31,4 +32,4 @@ Note: the free plan sleeps after 15 minutes idle, so the first visit after a bre
 - `server.js`: static file server + WebSocket rooms. Server keeps the collapse clock, eliminates riders who fall behind it or go silent, and decides the winner.
 - `public/shared.js`: seeded track generator, bike physics (Verlet wheels + rider), collapse speed curve. Used by both server and browser.
 - `public/client.js`: lobby UI, networking, fixed-step physics loop, neon canvas renderer, ghost interpolation.
-- Tuning knobs live at the top of `public/shared.js` (`COLLAPSE`, `ACCEL`, `VMAX`, `LEAN_AIR`, ...).
+- Tuning knobs live at the top of `public/shared.js` (`COLLAPSE`, `COMBO_WINDOW`, `COMBO_PTS`, `DIST_RATES`, `ACCEL`, `VMAX`, `LEAN_AIR`, ...).
