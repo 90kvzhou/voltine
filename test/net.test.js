@@ -1,4 +1,4 @@
-// Two clients: create, join, race, one crashes -> other wins.
+// Two clients: create, join, race, one crashes -> other wins and rides on until their own run ends.
 process.env.PORT = 0;
 const assert = require('assert');
 const WebSocket = require('ws');
@@ -39,7 +39,14 @@ server.on('listening', async () => {
     b.send({ t: 'crash', reason: 'Wiped out', s: 42, d: 30, f: 1 });
     const out = await a.wait((m) => m.t === 'out');
     assert.strictEqual(out.place, 2);
+    // The winner is announced, but the round goes on until the winner's own run ends
+    const win = await a.wait((m) => m.t === 'winner');
+    assert.strictEqual(win.id, wa.id);
+    for (let i = 0; i < 8; i++) { a.send({ t: 'state', p: pose, x: 3100 + i, s: 90, d: 77, f: 2 }); await new Promise((r) => setTimeout(r, 70)); }
+    assert(!a.msgs.some((m) => m.t === 'results'), 'results shown while the winner is still riding');
+    a.send({ t: 'crash', reason: 'Wiped out', s: 99, d: 80, f: 2 });
     const res = await a.wait((m) => m.t === 'results');
+    assert.strictEqual(res.ranking[0].dist, 80);
     assert.strictEqual(res.ranking[0].name, 'Alicescript');
     assert.strictEqual(res.ranking[0].wins, 1);
     assert.strictEqual(res.ranking[1].flips, 1);
@@ -52,6 +59,7 @@ server.on('listening', async () => {
     a.send({ t: 'state', p: pose, x: 3000, s: 0, d: 0, f: 0 });
     const out2 = await a.wait((m) => m.t === 'out' && m.reason === 'Swallowed by the collapse');
     assert.strictEqual(out2.place, 2);
+    a.send({ t: 'crash', reason: 'Wiped out', s: 1, d: 1, f: 0 });
     await a.wait((m) => m.t === 'results' && m.ranking[0].wins === 2);
     // Leaving empties the room
     a.ws.close(); b.ws.close();

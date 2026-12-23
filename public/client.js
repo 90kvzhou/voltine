@@ -16,6 +16,8 @@
   let raceOn = false;        // a round is running (countdown or racing)
   let crashedAt = 0, crashSent = false, lastSend = 0;
   let results = null;
+  let winnerId = null;       // last rider standing; they keep riding until their own run ends
+  let watching = false;      // out (or joined late) and following someone else
   const ghosts = new Map();  // id -> { buf: [{at, p}], alive, s, d }
   const cam = { x: 0, y: 0, zoom: 1, init: false };
   let lastView = null;
@@ -71,7 +73,7 @@
   function resetToHome() {
     Sound.engine(false, 0, 0); Sound.rumble(0);
     room = null; raceOn = false; bike = null; track = null; results = null; ghosts.clear();
-    $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden');
+    $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden'); note('');
     history.replaceState(null, '', location.pathname);
     showPanel('s-home');
   }
@@ -125,6 +127,13 @@
     b.classList.remove('hidden');
   }
 
+  // Small line under the top bar, for news that must not cover the track.
+  let noteTimer = 0;
+  function note(text, ms) {
+    clearTimeout(noteTimer);
+    $('note').textContent = text; $('note').classList.toggle('hidden', !text);
+    if (text && ms) noteTimer = setTimeout(() => note(''), ms);
+  }
 
   // ---------- sound (synthesised with Web Audio; no files) ----------
   const Sound = (() => {
@@ -249,16 +258,15 @@
         if (m.id === myId && bike && !bike.crashed) { S.crash(bike, m.reason); onMyCrash(true); }
         break;
       }
+      case 'winner': // decided, but the winner rides on until they crash
+        winnerId = m.id;
+        if (m.id === myId) { Sound.win(); note('YOU WIN! KEEP RIDING', 3500); }
+        break;
       case 'results':
         results = m;
-        Sound.engine(false, 0, 0); Sound.rumble(0);
-        if (!m.solo && m.ranking[0] && m.ranking[0].id === myId) Sound.win();
-        raceOn = raceOn && !!bike; // keep animating your crash for a moment
-        setTimeout(() => {
-          if (!results) return;
-          $('banner').classList.add('hidden'); $('hud').classList.add('hidden');
-          showPanel('s-results'); renderResults();
-        }, 1600);
+        if (!m.solo && winnerId === null && m.ranking[0] && m.ranking[0].id === myId) Sound.win();
+        // Never cover a rider who is still going; onMyCrash shows the results instead.
+        if (!(raceOn && bike && !bike.crashed)) finishRound();
         break;
       case 'left': ghosts.delete(m.id); break;
       case 'left-room': resetToHome(); break;
@@ -266,12 +274,23 @@
     }
   }
 
+  function finishRound() {
+    const shown = results;
+    Sound.engine(false, 0, 0); Sound.rumble(0);
+    raceOn = raceOn && !!bike; // keep animating your crash for a moment
+    setTimeout(() => {
+      if (results !== shown) return;
+      $('banner').classList.add('hidden'); $('hud').classList.add('hidden'); note('');
+      showPanel('s-results'); renderResults();
+    }, 1600);
+  }
+
   function startRound(seed, r, inMs, racing) {
     round = r;
     track = S.buildTrack(seed);
     bike = racing ? S.createBike(track) : null;
     goLocal = performance.now() + inMs;
-    raceOn = true; crashSent = false; crashedAt = 0; results = null;
+    raceOn = true; crashSent = false; crashedAt = 0; results = null; winnerId = null; watching = false; note('');
     ghosts.clear(); sparks.length = 0; cam.init = false; cam.zf = null; cam.spd = null; cam.hMax = 0;
     $('popups').innerHTML = '';
     $('banner').classList.add('hidden');
@@ -291,6 +310,8 @@
     crashSent = true;
     banner(bike.crashed === 'Swallowed by the collapse' ? 'COLLAPSED' : 'WIPEOUT', bike.crashed + ' · ' + S.distanceM(bike) + ' m · ' + S.score(bike) + ' pts');
     burst(S.bikeX(bike), bike.pts[2].y, '#ff2bd6', 40);
+    note('');
+    if (results) finishRound();
   }
 
   // ---------- input ----------
@@ -390,7 +411,7 @@
   }
 
   // ---------- HUD ----------
-  let hudT = 0;
+  let hudT = 0, edgeTop = 0; // edgeTop: first free y under the leaderboard
   function updateHud(t) {
     const now = performance.now(); if (now - hudT < 100) return; hudT = now;
     const cx = S.collapseX(Math.max(0, t));
@@ -407,6 +428,15 @@
       $('combo-fill').style.width = (100 * combo.left / S.COMBO_WINDOW) + '%';
       $('combo').classList.toggle('hot', combo.count >= 3);
     }
+    // once you're out, clear the middle of the screen and follow the riders who are left
+    if (!results && (bike ? bike.crashed && now - crashedAt > 1800 : t > 0)) {
+      const l = leader();
+      if (l) {
+        if (!watching) { watching = true; $('banner').classList.add('hidden'); }
+        const p = playerById(l.id);
+        if (p) note('WATCHING ' + p.name.toUpperCase() + (winnerId === l.id ? ' · WINNER, STILL RIDING' : ''));
+      }
+    }
     const refX = bike && !bike.crashed ? S.bikeX(bike) : leaderX();
     const gap = Math.max(0, (refX - cx) / S.PX_PER_M);
     const danger = gap < 30;
@@ -415,6 +445,7 @@
     txt.textContent = t < S.COLLAPSE.delay ? 'COLLAPSE IN ' + Math.max(0, Math.ceil(S.COLLAPSE.delay - t)) + 's' : 'COLLAPSE ' + Math.round(gap) + ' m BEHIND · ' + Math.round(S.collapseSpeed(t) / S.PX_PER_M * 3.6) + ' km/h';
     txt.classList.toggle('danger', danger && t > S.COLLAPSE.delay);
     if (!room) return;
+    updateStrip(cx, now);
     const racers = room.players.filter((p) => p.racing);
     const rows = racers.map((p) => {
       const gh = ghosts.get(p.id);
@@ -425,19 +456,54 @@
     }).sort((a, b) => (b.alive - a.alive) || b.d - a.d);
     $('h-alive').textContent = rows.filter((r) => r.alive).length + ' / ' + racers.length + ' ALIVE';
     const ol = $('h-board'); ol.innerHTML = '';
-    for (const r of rows) {
+    // phones: only the top 3 and you, so the list doesn't cover the track
+    const shown = H < 480 ? rows.filter((r, i) => i < 3 || r.isMe) : rows;
+    for (const r of shown) {
       const li = document.createElement('li'); if (!r.alive) li.className = 'out';
       const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = r.p.color;
-      li.append(sw, document.createTextNode((r.isMe ? 'You' : r.p.name) + '  ' + r.d + ' m'));
+      li.append(sw, document.createTextNode((r.p.id === winnerId ? '★ ' : '') + (r.isMe ? 'You' : r.p.name) + '  ' + r.d + ' m'));
       ol.appendChild(li);
     }
+    edgeTop = ol.getBoundingClientRect().bottom + 8;
+  }
+  // The living rider (other than you) who is farthest ahead.
+  function leader() {
+    let best = null; const now = performance.now();
+    for (const [id, gh] of ghosts) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && (!best || p[0] > best.p[0])) best = { id, p }; }
+    return best;
   }
   function leaderX() {
-    let best = -Infinity, bestP = null; const now = performance.now();
-    for (const gh of ghosts.values()) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && p[0] > best) { best = p[0]; bestP = p; } }
-    if (bestP) return (bestP[0] + bestP[2]) / 2;
+    const l = leader();
+    if (l) return (l.p[0] + l.p[2]) / 2;
     if (bike) return S.bikeX(bike);
     return 0;
+  }
+
+  // Race strip: everyone still riding, between the collapse (left end) and the leader (right end).
+  let stripSpan = 0;
+  const stripDots = new Map(); // id -> element
+  function updateStrip(cx, now) {
+    const multi = room.players.filter((p) => p.racing).length > 1;
+    $('strip').classList.toggle('hidden', !multi); $('collapse-meter').classList.toggle('hidden', multi);
+    const at = new Map();
+    if (multi) {
+      for (const [id, gh] of ghosts) { const p = gh.alive === false ? null : ghostPose(gh, now); if (p) at.set(id, (p[0] + p[2]) / 2); }
+      if (bike && !bike.crashed) at.set(myId, S.bikeX(bike));
+    }
+    for (const [id, el] of stripDots) if (!at.has(id)) { el.remove(); stripDots.delete(id); }
+    if (!at.size) { stripSpan = 0; return; }
+    // at least 100 m wide, and rescaled slowly so the dots don't jump about
+    const want = Math.max(100 * S.PX_PER_M, Math.max(...at.values()) - cx) * 1.06;
+    stripSpan = stripSpan ? Math.max(want / 1.06, stripSpan + (want - stripSpan) * 0.1) : want;
+    for (const [id, x] of at) {
+      let el = stripDots.get(id);
+      if (!el) {
+        const p = playerById(id); if (!p) continue;
+        el = document.createElement('span'); el.className = id === myId ? 'me' : ''; el.style.background = p.color; el.style.color = p.color;
+        $('strip').appendChild(el); stripDots.set(id, el);
+      }
+      el.style.left = (100 * Math.max(0, Math.min(1, (x - cx) / stripSpan))).toFixed(1) + '%';
+    }
   }
 
   // ---------- rendering ----------
@@ -511,15 +577,16 @@
     drawTrack(viewL, viewR, viewB, cx, t);
     drawCollapseFront(cx, (-oy) / zoom, viewB, now);
 
-    // ghosts
+    // ghosts: clearly visible, but faded where they overlap you so your own bike stays readable
+    const riders = [];
+    const mine = bike && !bike.crashed ? { x: S.bikeX(bike), y: (bike.pts[0].y + bike.pts[1].y) / 2 } : null;
     for (const [id, gh] of ghosts) {
       const p = ghostPose(gh, now); if (!p) continue;
       const pl = playerById(id); const color = pl ? pl.color : '#888';
-      drawBike(p, p[6], color, gh.alive === false ? 0.18 : 0.42, 0);
-      if (gh.alive !== false && pl) {
-        ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = color; ctx.globalAlpha = 0.75;
-        ctx.fillText(pl.name, p[4], p[5] - 22); ctx.globalAlpha = 1;
-      }
+      const x = (p[0] + p[2]) / 2, y = (p[1] + p[3]) / 2;
+      const near = mine ? Math.max(0, Math.min(1, (Math.hypot(x - mine.x, y - mine.y) - 30) / 110)) : 1;
+      if (x > viewL - 60 && x < viewR + 60) drawBike(p, p[6], color, gh.alive === false ? 0.18 : 0.4 + 0.45 * near, 0);
+      if (gh.alive !== false && pl) riders.push({ id, name: pl.name, color, x, sx: ox + x * zoom, sy: oy + Math.min(p[5], y) * zoom, low: oy + y * zoom });
     }
     // me
     if (bike) {
@@ -542,6 +609,54 @@
         ctx.fillStyle = g; ctx.fillRect(0, 0, W * 0.45, H);
       }
     }
+    if (raceOn) drawRiderMarkers(riders, mine ? mine.x : target.focus ? target.focus.x : target.x);
+  }
+
+  // Name tags over riders in view, and arrows with name and distance at the edge for riders out of view.
+  function drawRiderMarkers(riders, refX) {
+    const fs = Math.max(14, Math.min(22, H / 48)), line = fs + 5;
+    ctx.font = '700 ' + fs + 'px system-ui, sans-serif'; ctx.lineJoin = 'round';
+    const text = (s, x, y, color) => {
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(5,3,13,.85)'; ctx.strokeText(s, x, y);
+      ctx.fillStyle = color; ctx.fillText(s, x, y);
+    };
+    const tri = (x, y, dx, dy, color) => {
+      const r = fs * 0.55; ctx.beginPath();
+      ctx.moveTo(x + dx * r, y + dy * r); ctx.lineTo(x - dx * r - dy * r, y - dy * r - dx * r); ctx.lineTo(x - dx * r + dy * r, y - dy * r + dx * r);
+      ctx.closePath(); ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(5,3,13,.85)'; ctx.stroke(); ctx.fillStyle = color; ctx.fill();
+    };
+    const left = [], right = [], tags = [];
+    for (const r of riders.sort((a, b) => a.id - b.id)) {
+      if (r.sx < 0) { left.push(r); continue; }
+      if (r.sx > W) { right.push(r); continue; }
+      const w = ctx.measureText(r.name).width, x = Math.max(w / 2 + 8, Math.min(W - w / 2 - 8, r.sx));
+      const above = r.low < 0, below = r.sy > H;
+      let y = above ? 118 : below ? H - 34 : Math.max(line, r.sy - 20);
+      for (let again = true; again;) { // stack tags that would overlap
+        again = false;
+        for (const o of tags) if (Math.abs(o.x - x) < (o.w + w) / 2 + 6 && Math.abs(o.y - y) < line) { y = above ? o.y + line : o.y - line; again = true; }
+      }
+      tags.push({ x, y, w });
+      ctx.textAlign = 'center'; text(r.name, x, y, r.color);
+      if (above) tri(x, y - line, 0, -1, r.color); else if (below) tri(x, H - 16, 0, 1, r.color);
+    }
+    const edge = (list, dir) => {
+      if (!list.length) return;
+      list.sort((a, b) => dir * (a.x - b.x)); // nearest first
+      const y0 = Math.max(H * 0.3, dir > 0 ? edgeTop : 0) + line / 2;
+      const room4 = Math.max(1, Math.min(4, Math.floor((H - 115 - y0) / line)));
+      const show = list.length > room4 ? Math.max(1, room4 - 1) : list.length;
+      const bx = dir > 0 ? W - 18 : 18, tx = bx - dir * (fs * 0.55 + 8);
+      ctx.textAlign = dir > 0 ? 'right' : 'left'; ctx.textBaseline = 'middle';
+      for (let i = 0; i < show; i++) {
+        const r = list[i], y = y0 + i * line;
+        tri(bx, y, dir, 0, r.color);
+        text(r.name + '  ' + Math.round(Math.abs(r.x - refX) / S.PX_PER_M) + ' m', tx, y, r.color);
+      }
+      if (show < list.length && room4 > 1) text('+' + (list.length - show) + ' more', tx, y0 + show * line, '#b9c6e0');
+      ctx.textBaseline = 'alphabetic';
+    };
+    edge(left, -1); edge(right, 1);
   }
 
   function drawBackdrop(camX, zoom, now) {

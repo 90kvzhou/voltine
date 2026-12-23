@@ -68,6 +68,7 @@ function startRound(room) {
   room.goAt = Date.now() + COUNTDOWN_MS;
   room.outOrder = [];
   room.results = null;
+  room.winner = null;
   for (const p of room.players.values()) {
     Object.assign(p, { racing: true, alive: true, x: Shared.SPAWN_X, pose: null, score: 0, dist: 0, flips: 0, lastSeen: Date.now(), reason: null });
   }
@@ -92,8 +93,14 @@ function checkEnd(room) {
   const racers = [...room.players.values()].filter((p) => p.racing);
   const alive = racers.filter((p) => p.alive);
   const solo = room.starters <= 1;
-  if ((solo && alive.length === 0) || (!solo && alive.length <= 1) || racers.length === 0) {
-    for (const p of alive) { p.place = 1; p.alive = false; p.reason = 'Last rider standing'; p.wins++; }
+  // The last rider standing has won, but keeps riding until their own run ends.
+  if (!solo && alive.length === 1 && room.winner === null) {
+    const w = alive[0];
+    room.winner = w.id; w.wins++;
+    broadcast(room, { t: 'winner', id: w.id });
+    sendRoom(room);
+  }
+  if (alive.length === 0) {
     room.phase = 'results';
     const ranking = racers.slice().sort((a, b) => a.place - b.place || b.score - a.score)
       .map((p) => ({ id: p.id, name: p.name, color: p.color, place: p.place, score: p.score, dist: p.dist, flips: p.flips, reason: p.reason, wins: p.wins }));
@@ -150,6 +157,7 @@ function join(p, room) {
     send(p.ws, { t: 'spectate', seed: room.seed, round: room.round, time: raceTime(room) });
   }
   if (room.phase === 'results' && room.results) send(p.ws, { t: 'results', ranking: room.results, solo: room.starters <= 1 });
+  if (room.phase === 'racing' && room.winner !== null) send(p.ws, { t: 'winner', id: room.winner });
   sendRoom(room);
 }
 
@@ -165,7 +173,7 @@ wss.on('connection', (ws) => {
       case 'create': {
         if (room) leave(p);
         p.name = cleanName(m.name);
-        const r = { code: makeCode(), players: new Map(), host: p.id, phase: 'lobby', seed: 0, round: 0, goAt: 0, outOrder: [], starters: 0, results: null };
+        const r = { code: makeCode(), players: new Map(), host: p.id, phase: 'lobby', seed: 0, round: 0, goAt: 0, outOrder: [], starters: 0, results: null, winner: null };
         rooms.set(r.code, r);
         join(p, r);
         break;
