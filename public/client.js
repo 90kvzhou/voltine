@@ -17,7 +17,7 @@
   let crashedAt = 0, crashSent = false, lastSend = 0;
   let results = null;
   let winnerId = null;       // last rider standing; they keep riding until their own run ends
-  let watching = false;      // out (or joined late) and following someone else
+  let watchId = null, watchLost = 0; // out (or joined late): the rider the camera follows, and when they went out
   const ghosts = new Map();  // id -> { buf: [{at, p}], alive, s, d }
   const cam = { x: 0, y: 0, zoom: 1, init: false };
   let lastView = null;
@@ -73,7 +73,7 @@
   function resetToHome() {
     Sound.engine(false, 0, 0); Sound.rumble(0);
     room = null; raceOn = false; bike = null; track = null; results = null; ghosts.clear();
-    $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden'); note('');
+    $('hud').classList.add('hidden'); $('banner').classList.add('hidden'); $('countdown').classList.add('hidden'); note(''); stopWatching();
     history.replaceState(null, '', location.pathname);
     showPanel('s-home');
   }
@@ -281,6 +281,7 @@
     setTimeout(() => {
       if (results !== shown) return;
       $('banner').classList.add('hidden'); $('hud').classList.add('hidden'); note('');
+      document.body.classList.remove('watching');
       showPanel('s-results'); renderResults();
     }, 1600);
   }
@@ -290,7 +291,7 @@
     track = S.buildTrack(seed);
     bike = racing ? S.createBike(track) : null;
     goLocal = performance.now() + inMs;
-    raceOn = true; crashSent = false; crashedAt = 0; results = null; winnerId = null; watching = false; note('');
+    raceOn = true; crashSent = false; crashedAt = 0; results = null; winnerId = null; stopWatching(); note('');
     ghosts.clear(); sparks.length = 0; cam.init = false; cam.zf = null; cam.spd = null; cam.hMax = 0;
     $('popups').innerHTML = '';
     $('banner').classList.add('hidden');
@@ -319,7 +320,9 @@
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
     if (e.code === 'KeyM' && !e.repeat) { Sound.toggle(); showMute(); return; }
-    const k = KEYMAP[e.code]; if (k) { keys[k] = true; e.preventDefault(); }
+    const k = KEYMAP[e.code];
+    if (watchId !== null && !e.repeat && (k === 'back' || k === 'fwd')) stepWatch(k === 'fwd' ? 1 : -1);
+    if (k) { keys[k] = true; e.preventDefault(); }
   });
   window.addEventListener('keyup', (e) => { const k = KEYMAP[e.code]; if (k) keys[k] = false; });
   window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
@@ -388,6 +391,7 @@
       const s = sparks[i]; s.life -= frame; s.vy += 600 * frame; s.x += s.vx * frame; s.y += s.vy * frame;
       if (s.life <= 0) sparks.splice(i, 1);
     }
+    updateWatch(now);
     updateHud(t);
   }
   function burst(x, y, c, n) {
@@ -428,15 +432,6 @@
       $('combo-fill').style.width = (100 * combo.left / S.COMBO_WINDOW) + '%';
       $('combo').classList.toggle('hot', combo.count >= 3);
     }
-    // once you're out, clear the middle of the screen and follow the riders who are left
-    if (!results && (bike ? bike.crashed && now - crashedAt > 1800 : t > 0)) {
-      const l = leader();
-      if (l) {
-        if (!watching) { watching = true; $('banner').classList.add('hidden'); }
-        const p = playerById(l.id);
-        if (p) note('WATCHING ' + p.name.toUpperCase() + (winnerId === l.id ? ' · WINNER, STILL RIDING' : ''));
-      }
-    }
     const refX = bike && !bike.crashed ? S.bikeX(bike) : leaderX();
     const gap = Math.max(0, (refX - cx) / S.PX_PER_M);
     const danger = gap < 30;
@@ -446,6 +441,7 @@
     txt.classList.toggle('danger', danger && t > S.COLLAPSE.delay);
     if (!room) return;
     updateStrip(cx, now);
+    updateWatchBar();
     const racers = room.players.filter((p) => p.racing);
     const rows = racers.map((p) => {
       const gh = ghosts.get(p.id);
@@ -457,9 +453,9 @@
     $('h-alive').textContent = rows.filter((r) => r.alive).length + ' / ' + racers.length + ' ALIVE';
     const ol = $('h-board'); ol.innerHTML = '';
     // phones: only the top 3 and you, so the list doesn't cover the track
-    const shown = H < 480 ? rows.filter((r, i) => i < 3 || r.isMe) : rows;
+    const shown = H < 480 && watchId === null ? rows.filter((r, i) => i < 3 || r.isMe) : rows;
     for (const r of shown) {
-      const li = document.createElement('li'); if (!r.alive) li.className = 'out';
+      const li = document.createElement('li'); li.dataset.id = r.p.id; li.className = !r.alive ? 'out' : r.p.id === watchId ? 'watched' : '';
       const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = r.p.color;
       li.append(sw, document.createTextNode((r.p.id === winnerId ? '★ ' : '') + (r.isMe ? 'You' : r.p.name) + '  ' + r.d + ' m'));
       ol.appendChild(li);
@@ -473,11 +469,59 @@
     return best;
   }
   function leaderX() {
-    const l = leader();
-    if (l) return (l.p[0] + l.p[2]) / 2;
+    const p = watchPose(performance.now()) || (leader() || {}).p;
+    if (p) return (p[0] + p[2]) / 2;
     if (bike) return S.bikeX(bike);
     return 0;
   }
+
+  // ---------- watching others once you're out ----------
+  const WATCH_AFTER_MS = 1800, WATCH_LINGER_MS = 1300; // see your own crash first; see theirs before moving on
+  function watchPose(now) { const gh = watchId !== null && ghosts.get(watchId); return gh ? ghostPose(gh, now) : null; }
+  function watchable() { // room order, so stepping through riders is predictable
+    return room ? room.players.filter((p) => { const gh = ghosts.get(p.id); return gh && gh.alive !== false && gh.buf.length; }) : [];
+  }
+  function watch(id) {
+    const from = watchPose(performance.now());
+    if (watchId === null) { // clear the middle of the screen; late joiners get a moment to read the banner
+      const r = round;
+      if (bike) $('banner').classList.add('hidden');
+      else setTimeout(() => { if (round === r && !bike) $('banner').classList.add('hidden'); }, 2500);
+    }
+    watchId = id; watchLost = 0;
+    const to = watchPose(performance.now());
+    if (!from || !to || Math.abs(from[0] - to[0]) > W) cam.init = false; // far away: cut instead of sweeping across the track
+    document.body.classList.add('watching');
+    hudT = 0;
+  }
+  function stopWatching() { watchId = null; watchLost = 0; document.body.classList.remove('watching'); }
+  function stepWatch(dir) {
+    const list = watchable(); if (watchId === null || results || !list.length) return;
+    const i = list.findIndex((p) => p.id === watchId);
+    const next = i < 0 ? list[0] : list[(i + dir + list.length) % list.length];
+    if (next.id !== watchId) watch(next.id);
+  }
+  function updateWatch(now) {
+    if (results || (bike && !(bike.crashed && now - crashedAt > WATCH_AFTER_MS))) return;
+    const gh = watchId !== null && ghosts.get(watchId);
+    if (gh && gh.alive !== false) return;
+    if (gh && !watchLost) watchLost = now;
+    if (gh && now - watchLost < WATCH_LINGER_MS) return;
+    const l = leader(); if (l) watch(l.id);
+  }
+  function updateWatchBar() {
+    if (watchId === null) return;
+    const p = playerById(watchId), gh = ghosts.get(watchId); if (!p) return;
+    $('watch-name').textContent = p.name; $('watch-name').style.color = p.color;
+    $('watch-label').textContent = gh && gh.alive === false ? 'OUT' : winnerId === watchId ? 'WINNER, STILL RIDING' : 'WATCHING';
+    const choice = watchable().some((q) => q.id !== watchId);
+    for (const id of ['watch-prev', 'watch-next']) $(id).classList.toggle('off', !choice);
+  }
+  for (const [id, dir] of [['watch-prev', -1], ['watch-next', 1]]) $(id).addEventListener('click', () => { stepWatch(dir); $(id).blur(); });
+  $('h-board').addEventListener('pointerdown', (e) => { // tap a name in the leaderboard to follow them
+    const li = e.target.closest('li'); if (!li || watchId === null || results) return;
+    const p = watchable().find((q) => String(q.id) === li.dataset.id); if (p) watch(p.id);
+  });
 
   // Race strip: everyone still riding, between the collapse (left end) and the leader (right end).
   let stripSpan = 0;
@@ -499,9 +543,10 @@
       let el = stripDots.get(id);
       if (!el) {
         const p = playerById(id); if (!p) continue;
-        el = document.createElement('span'); el.className = id === myId ? 'me' : ''; el.style.background = p.color; el.style.color = p.color;
+        el = document.createElement('span'); el.style.background = p.color; el.style.color = p.color;
         $('strip').appendChild(el); stripDots.set(id, el);
       }
+      el.classList.toggle('me', id === (watchId === null ? myId : watchId));
       el.style.left = (100 * Math.max(0, Math.min(1, (x - cx) / stripSpan))).toFixed(1) + '%';
     }
   }
@@ -515,13 +560,12 @@
   }
 
   function cameraTarget(now) {
-    if (bike && (!bike.crashed || now - crashedAt < 1800)) {
+    if (bike && watchId === null) {
       const [R, F, Hd] = bike.pts; const fx = (R.x + F.x + Hd.x) / 3, fy = (R.y + F.y + Hd.y) / 3;
       return { x: fx + Math.max(-50, Math.min(260, bike.speed * 0.28)), y: (R.y + F.y) / 2, focus: { x: fx, y: fy }, speed: bike.speed };
     }
-    let best = null;
-    for (const gh of ghosts.values()) { if (gh.alive === false) continue; const p = ghostPose(gh, now); if (p && (!best || p[0] > best[0])) best = p; }
-    if (best) { const fx = (best[0] + best[2]) / 2, fy = (best[1] + best[3]) / 2; return { x: fx + 120, y: fy, focus: { x: fx, y: fy }, speed: 600 }; }
+    const p = watchPose(now) || (leader() || {}).p;
+    if (p) { const fx = (p[0] + p[2]) / 2, fy = (p[1] + p[3]) / 2; return { x: fx + 120, y: fy, focus: { x: fx, y: fy }, speed: 600 }; }
     if (bike) { const [R, F] = bike.pts; return { x: (R.x + F.x) / 2, y: (R.y + F.y) / 2 }; }
     return { x: S.SPAWN_X, y: 0 };
   }

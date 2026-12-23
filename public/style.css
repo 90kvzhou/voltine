@@ -87,3 +87,17 @@ tr.me td { background: rgba(0,240,255,.07); }
 .mute.off { color: #7b88aa; border-color: #3a3f6a; }
 @media (pointer: coarse) { .mute { right: auto; left: 50%; transform: translateX(-50%); } }
 @media (pointer: coarse) and (max-width: 640px) { .mute { bottom: 112px; } }
+
+/* following another rider after your run ends */
+#watch { display: none; position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 8; align-items: center; gap: 8px; padding: 6px; border: 1px solid rgba(0,240,255,.45); border-radius: 12px; background: rgba(8,6,22,.8); }
+body.watching #watch { display: flex; }
+body.watching #touch { display: none !important; }
+#watch div { width: 190px; text-align: center; overflow: hidden; }
+#watch-label { display: block; font-size: 10px; letter-spacing: 2px; color: #b9c6e0; }
+#watch-name { display: block; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#watch button { width: 48px; height: 48px; font-size: 20px; font-family: inherit; color: #00f0ff; background: rgba(0,240,255,.08); border: 1px solid rgba(0,240,255,.6); border-radius: 8px; cursor: pointer; }
+#watch button.off { visibility: hidden; }
+body.watching #h-board { pointer-events: auto; cursor: pointer; }
+#h-board li.watched { opacity: 1; font-weight: 700; text-shadow: 0 0 8px #00f0ff; }
+@media (pointer: coarse) { body.watching .mute { left: auto; right: 14px; bottom: 16px; transform: none; } }
+@media (max-width: 640px) { body.watching .mute { bottom: 92px; } }
